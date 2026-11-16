@@ -23,14 +23,65 @@ Personagens, nomes, símbolos e emblemas são originais. Não use tatuagens, sí
 
 ## Personagens
 
-- A cabeça é grande e mais alta do que funda, para o rosto aparecer na vista de cima. Olhos de 2×4 voxels com brilho branco.
-- As roupas são cruzadas na frente (gola em diagonal) e têm faixa na cintura e mangas largas.
-- Cada elemento tem cores de roupa (`ELEMENT_LOOK`) e uma marca própria:
-  - fogo: ombreiras;
-  - água: cachecol;
-  - terra: chapéu cônico de palha ou faixa na cabeça;
-  - ar: dois lenços ao vento.
-- São quatro penteados e quatro tons de pele (`SKINS`, `HAIRS`).
+Ficam em `src/render/character.ts`.
+
+- Resolução: 2 voxels por unidade (`res: 2`), desenhados na metade da escala. O boneco tem o mesmo tamanho na tela e o dobro de detalhe. As medidas do modelo continuam em unidades (o voxel do cenário), por meio do pincel `Brush`.
+- Cabeça grande, mais alta do que funda, com bochecha cheia: o rosto fica quase vertical e aparece na vista isométrica.
+- Rosto pintado direto nos voxels finos: olho de 4×6 com cílio, íris na cor do elemento e brilho branco, sobrancelha (franzida no fogo, grossa na terra, arqueada no ar), bochecha corada e boca.
+- Cabelo: casca com franja em pontas, mechas na frente das orelhas e mechas claras e escuras que correm do topo para baixo. Quatro penteados (coque, rabo de cavalo, espetado, longo) e quatro tons de pele (`SKINS`, `HAIRS`).
+- Roupa: túnica com decote em V sobre a gola de dentro, gola que cruza até a faixa, faixa com cordão e laço atrás, manga larga com punho, mão à mostra, faixas na canela e sapato.
+- Cada elemento tem cores (`ELEMENT_LOOK`), um desenho na barra da saia e uma marca própria:
+  - fogo: barra em chamas, ombreiras laqueadas com ponta dourada;
+  - água: barra em ondas, cachecol listrado ao vento;
+  - terra: barra em ameias, manga curta com braçadeira, colar de contas e chapéu cônico de palha (ou faixa na testa);
+  - ar: filete acima da barra, mantilha nos ombros, dois lenços ao vento e faixa na testa.
+- Poses: parado, dois passos e golpe (um braço estende com a luz do elemento, o outro guarda, base aberta).
+- Movimento, em `updatePlayers`: o corpo sobe e desce na passada, inclina para a frente ao correr e mais no impulso, recua ao levar golpe, respira parado e estica ao conjurar. O rosto gira até a mira em vez de pular.
+
+## Sombreamento dos modelos
+
+Vale para personagens e cenário (`voxel.ts`).
+
+- A fatia de cima sobe 1 voxel na tela, mas o chão é achatado, então sobra à mostra uma lasca do voxel logo atrás da borda. Esse voxel herda a luz do vizinho da borda. Antes ele saía na cor base e riscava cada fatia.
+- `smooth` tira a média das normais vizinhas (os personagens usam 2 passadas).
+- `cavity` desce uma faixa de luz nas reentrâncias: pescoço, axila, sob a aba do chapéu.
+- Depois do bake, o modelo guarda só os voxels de superfície e solta a grade.
+
+## Mapa
+
+Gerado em `src/sim/map.ts`. `npx tsx scripts/mapdump.ts [semente]` desenha o mapa em texto.
+
+- Nove regiões numa grade 3×3 de sementes deslocadas, com divisas tortas por ruído. O centro é sempre campina, com o templo.
+- Seis tipos de região, cada um com grama, vegetação, marco e partículas próprios:
+
+| Região | Chão e vegetação | Marco |
+|---|---|---|
+| Campina | grama padrão, copas verdes, flores | Vila: três casas de duas portas em volta de um largo |
+| Mata Fechada | grama azulada, pinheiros densos, cogumelos | Ruínas com santuário |
+| Bosque das Cerejeiras | grama clara com pétalas, cerejeiras, touceiras de bambu | Jardim: anel de lajes, lanternas e santuário |
+| Planalto de Pedra | grama seca, rocha natural, morros, muita pedra | Círculo de menires com santuário |
+| Alagado | grama escura, poças, juncos (escondem como arbusto) | Docas: tablado e passarelas sobre um lago |
+| Terra Queimada | cinza, fendas de brasa, basalto, árvores secas | Cratera com santuário |
+
+- Um rio em arco contorna o centro, passa pelo alagado e sai por duas bordas.
+- Estradas de terra ligam o templo aos marcos, mais um anel externo incompleto. Onde cruzam água viram ponte de tábuas (`G_PLANK`).
+- Lanternas de pedra nos marcos e na beira das estradas, com poça de luz quente no chão.
+- A grama de cada região é uma tinta sobre a grama padrão (`GRASS_TINT` em `ground.ts`), borrada por alguns tiles na divisa.
+- O minimapa usa a cor de cada região. A placa mostra o nome do marco ou da região onde o jogador está (`GameMap.placeName`).
+- Itens dentro dos marcos (`rich`) dão mais pergaminhos. Ninguém nasce dentro do templo.
+
+## Som
+
+Tudo sintetizado na hora em `src/audio/audio.ts` (Web Audio, sem arquivos).
+
+- Áudio espacial: cada som com posição passa por um panner HRTF, na direção em que a fonte aparece na tela. A distância baixa o volume e tira os agudos. O que está fora da visão soa abafado.
+- Passos de quem anda a até 10 tiles são ouvidos mesmo sem ver o jogador, com o som do chão pisado (grama, pedra, tábua, água, farfalhar no arbusto). Parado, ninguém faz barulho.
+- Cada técnica tem som próprio: fogo é sopro de ruído, água é gota e chiado, terra é tambor e cascalho, ar é silvo.
+- Só para quem joga: estalo de acerto (mais agudo com o dano), notas ao pegar item, arpejo ao subir de maestria, tambores quando a zona muda, batimento com vida baixa.
+- Camadas contínuas: vento por região, folhas, água por perto, fogo por perto, ronco do cataclismo perto da borda e zumbido do santuário pronto. Bichos por região (pássaros, sapos, grilos, coruja).
+- Frases soltas de koto ao fundo. Com a zona fechando, um tambor marca o tempo.
+- `M` liga e desliga. O botão do menu faz o mesmo. A escolha fica salva.
+- `window.__audio.probe()` devolve pico, RMS e vozes ativas, para medir sem ouvir.
 
 ## Efeitos
 
@@ -64,11 +115,12 @@ Personagens, nomes, símbolos e emblemas são originais. Não use tatuagens, sí
 
 ## Ferramentas de revisão
 
-- `?gallery=chars|walk|cast|env&zoom=N` mostra os modelos em vários ângulos.
+- `?gallery=chars|walk|cast|env&zoom=N` mostra os modelos em vários ângulos. `&el=fire` mostra um elemento só e `&looks=4` as aparências 4 a 7.
+- `?tp=x,y` começa a partida com o jogador nesse ponto do mapa.
 - `?zoom=N` aproxima a câmera no jogo.
 - `?cam=classic|b|c|d`, `?pitch=`, `?yaw=`, `?frame=`, `?look=`, `?rotmode=`, `?shake=`, `?xray=` testam variações de câmera (ver `view.ts`).
 - `?perf` registra no console o custo de render por quadro e os bakes de luz (também em `window.__perf`).
-- Medição em 2026-11-15, em um Mac com Chrome headless:
-  - cerca de 1,5 ms de CPU por quadro;
-  - pintura do chão de cerca de 0,6 s ao iniciar;
-  - cerca de 150 MB de heap JS.
+- Medição em 2026-11-16, em um Mac com Chrome headless, 1440×900, depois dos personagens em alta resolução e do mapa por regiões:
+  - de 1,2 a 1,6 ms de CPU por quadro, a 60 quadros por segundo;
+  - pintura do chão de 0,65 a 1 s ao iniciar;
+  - cerca de 110 MB de heap JS.

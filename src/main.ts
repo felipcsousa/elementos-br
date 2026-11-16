@@ -1,4 +1,5 @@
 import { Application } from 'pixi.js';
+import { AudioEngine } from './audio/audio';
 import { InputState } from './input';
 import { Renderer } from './render/renderer';
 import { ABILITIES, ELEMENT_COLOR, ELEMENT_NAME, KIT } from './sim/abilities';
@@ -50,6 +51,22 @@ async function boot() {
   }
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // ---------------- Som ----------------
+  // O navegador só deixa o áudio começar depois de um gesto: o primeiro clique ou tecla liga o motor.
+  const audio = new AudioEngine();
+  (window as unknown as { __audio: AudioEngine }).__audio = audio;
+  const soundBtn = $('sound');
+  const showSound = () => { soundBtn.textContent = audio.muted ? 'Som: desligado' : 'Som: ligado'; soundBtn.setAttribute('aria-pressed', String(!audio.muted)); };
+  showSound();
+  const unlock = () => audio.unlock();
+  window.addEventListener('pointerdown', unlock);
+  window.addEventListener('keydown', (e) => {
+    unlock();
+    const typing = (e.target as HTMLElement | null)?.tagName === 'INPUT';
+    if (e.code === 'KeyM' && !typing && !e.repeat) { audio.toggleMute(); showSound(); }
+  });
+  soundBtn.addEventListener('click', () => { audio.unlock(); audio.toggleMute(); showSound(); });
   let chosen: Element = 'fire';
   let game: Game | null = null;
 
@@ -132,6 +149,12 @@ async function boot() {
     // Debug: ?warp=N avança N segundos de simulação antes de começar.
     const warp = Number(qs.get('warp')) || 0;
     for (let i = 0; i < warp / DT && !world.over; i++) { world.step(new Map()); world.events.length = 0; }
+    // Debug: ?tp=x,y começa com o jogador nesse ponto do mapa (para revisar um lugar).
+    const tp = (qs.get('tp') || '').split(',').map(Number);
+    if (tp.length === 2 && tp.every(Number.isFinite)) {
+      const lim = (v: number) => Math.max(2.5, Math.min(world.map.size - 2.5, v));
+      world.human.x = lim(tp[0]); world.human.y = lim(tp[1]);
+    }
     for (const p of world.players) { p.px = p.x; p.py = p.y; }
     const renderer = new Renderer(app, world);
     renderer.cam.angle = Number(qs.get('rot')) || 0;
@@ -230,6 +253,10 @@ async function boot() {
       g.acc -= DT;
     }
     for (const e of w.events) if (e.type === 'kill' && e.victim === w.humanId) g.killedBy = e.killer;
+    const listener = { world: w, viewerId: g.renderer.viewerId, angle: g.renderer.cam.angle, visible: (x: number, y: number) => g.renderer.isTileVisible(x, y), attract: g.attract };
+    audio.handleEvents(w.events, listener);
+    // Com a demonstração parada (movimento reduzido), o mundo não anda: nada de passos nem bichos.
+    if (!(g.attract && reducedMotion)) audio.update(dt, listener);
     g.renderer.handleEvents(w.events);
     g.hud?.handleEvents(w.events);
     w.events.length = 0;
