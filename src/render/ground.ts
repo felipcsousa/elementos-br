@@ -1,11 +1,25 @@
 import { CanvasSource, Rectangle, Texture } from 'pixi.js';
-import { G_BURNT, G_DIRT, G_GRASS, G_SAND, G_STONE, G_WATER, type GameMap } from '../sim/map';
+import { B_ASH, B_FOREST, B_GROVE, B_HIGHLAND, B_MARSH, G_BURNT, G_DIRT, G_GRASS, G_PLANK, G_ROCK, G_SAND, G_STONE, G_WATER, type GameMap } from '../sim/map';
 import { mix, PAL, shade } from './palette';
 import { VPT } from './scale';
 
 /** Ordem de camadas: quem "passa por cima" na borda (a mais baixa ganha a sombra). */
-const LAYER = [5, 1, 0, 2, 4, 3]; // por tipo: grass, sand, water, dirt, stone, burnt
-const JAG = [0.32, 0.05, -0.3, 0.16, -0.12, 0.22];
+const LAYER = [6, 1, 0, 2, 5, 3, 4, 7]; // por tipo: grass, sand, water, dirt, stone, burnt, rock, plank
+const JAG = [0.32, 0.05, -0.3, 0.16, -0.12, 0.22, 0.2, -0.02];
+
+/** Cor que a grama puxa em cada região e quanto (0 = grama padrão da campina). */
+const GRASS_TINT: [number, number][] = [[0, 0], [0x1c4a3c, 0.5], [0x86c070, 0.3], [0xa9a258, 0.46], [0x40593a, 0.44], [0x6c644c, 0.62]];
+/** Cores das folhas de capim pintadas por cima, por região: [escura, clara]. */
+const BLADE: [string, string][] = [
+  ['rgba(38,78,40,0.85)', 'rgba(150,196,92,0.8)'], ['rgba(16,52,44,0.85)', 'rgba(74,140,98,0.75)'], ['rgba(46,96,52,0.8)', 'rgba(176,220,120,0.8)'],
+  ['rgba(96,92,44,0.8)', 'rgba(206,200,120,0.75)'], ['rgba(30,58,36,0.85)', 'rgba(120,160,84,0.75)'], ['rgba(58,52,40,0.8)', 'rgba(150,140,104,0.7)'],
+];
+
+/** Mistura a cor com uma tinta dada em RGB já multiplicado pela força `a`. */
+function tint(c: number, r: number, g: number, b: number, a: number): number {
+  const k = 1 - a;
+  return ((((c >> 16) & 255) * k + r) << 16) | ((((c >> 8) & 255) * k + g) << 8) | ((c & 255) * k + b);
+}
 
 function hash2(x: number, y: number) {
   let h = (x * 374761393 + y * 668265263) | 0;
@@ -82,6 +96,8 @@ export class GroundPainter {
   private rBig: Float32Array; private rMid: Float32Array; private rFine: Float32Array;
   private uTile: Float32Array; private i0Tile: Int32Array;
   private wdist: Float32Array;
+  /** Tinta da grama por tile (RGB já multiplicado pela força, e a força) e quanto a rocha escurece (cinzas). */
+  private tR: Float32Array; private tG: Float32Array; private tB: Float32Array; private tA: Float32Array; private ash: Float32Array;
 
   constructor(private m: GameMap) {
     const S = m.size;
@@ -105,6 +121,9 @@ export class GroundPainter {
     }
     this.wdist = new Float32Array(S * S);
     this.computeWaterDist();
+    this.tR = new Float32Array(S * S); this.tG = new Float32Array(S * S); this.tB = new Float32Array(S * S);
+    this.tA = new Float32Array(S * S); this.ash = new Float32Array(S * S);
+    this.computeTint();
     // Em faixas, para não segurar um ImageData do mapa inteiro (~38 MB).
     for (let y = 0; y < S; y += 8) this.paintRegion(0, y, S - 1, Math.min(S - 1, y + 7));
     for (let ty = 0; ty < S; ty++) for (let tx = 0; tx < S; tx++) this.decorTile(tx, ty);
@@ -129,6 +148,7 @@ export class GroundPainter {
     for (let ty = 0; ty < S; ty++) for (let tx = 0; tx < S; tx++) {
       if (!m.gh[ty * S + tx]) continue;
       u32.fill(0);
+      const ti = ty * S + tx, ta = this.tA[ti];
       const h00 = gh(tx - 1, ty - 1), h10 = gh(tx, ty - 1), h20 = gh(tx + 1, ty - 1);
       const h01 = gh(tx - 1, ty), h11 = 1, h21 = gh(tx + 1, ty);
       const h02 = gh(tx - 1, ty + 1), h12 = gh(tx, ty + 1), h22 = gh(tx + 1, ty + 1);
@@ -151,6 +171,7 @@ export class GroundPainter {
           const e = f + (nm - 0.5) * 0.22 + (nf - 0.5) * 0.06;
           if (e < 0.5) continue;
           let c = this.colorOf(G_GRASS, gx, gy, rBig[gx], nm, nf, 0, 0);
+          if (ta > 0.01) c = tint(c, this.tR[ti], this.tG[ti], this.tB[ti], ta);
           c = mix(c, 0xfff0b0, 0.13);
           let a = 0xff000000;
           if (e < 0.535) { c = 0x24402a; a = 0xe6000000; } else if (e < 0.6) c = mix(c, PAL.grassLight, 0.5 * (0.6 - e) / 0.065 + 0.15);
@@ -182,6 +203,29 @@ export class GroundPainter {
       this.hillTex.set(i, tex);
     }
     return tex;
+  }
+
+  /** Campos de cor por região, borrados para a troca de uma região para outra levar alguns tiles. */
+  private computeTint() {
+    const m = this.m, S = m.size, n = S * S;
+    for (let i = 0; i < n; i++) {
+      const [c, a] = GRASS_TINT[m.biome[i]] ?? GRASS_TINT[0];
+      this.tR[i] = ((c >> 16) & 255) * a; this.tG[i] = ((c >> 8) & 255) * a; this.tB[i] = (c & 255) * a; this.tA[i] = a;
+      this.ash[i] = m.biome[i] === B_ASH ? 1 : 0;
+    }
+    const tmp = new Float32Array(n);
+    for (const f of [this.tR, this.tG, this.tB, this.tA, this.ash]) {
+      for (let pass = 0; pass < 2; pass++) {
+        for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+          const a = f[y * S + (x > 0 ? x - 1 : x)], b = f[y * S + x], c = f[y * S + (x < S - 1 ? x + 1 : x)];
+          tmp[y * S + x] = (a + b + c) / 3;
+        }
+        for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+          const a = tmp[(y > 0 ? y - 1 : y) * S + x], b = tmp[y * S + x], c = tmp[(y < S - 1 ? y + 1 : y) * S + x];
+          f[y * S + x] = (a + b + c) / 3;
+        }
+      }
+    }
   }
 
   private computeWaterDist() {
@@ -216,6 +260,8 @@ export class GroundPainter {
       this.nFine.row(gy, ox, endX - 1, rFine);
       const rowOff = (gy - oy) * W - ox;
       let prevI0 = -99, t00 = 0, t10 = 0, t01 = 0, t11 = 0, sameCell = false, wA = 0, dwA = 0;
+      let rA = 0, drA = 0, gA = 0, dgA = 0, bA = 0, dbA = 0, aA = 0, daA = 0, sA = 0, dsA = 0, tinted = false, ashy = false;
+      const tR = this.tR, tG = this.tG, tB = this.tB, tA = this.tA, ash = this.ash;
       for (let gx = ox; gx < endX; gx++) {
         const i0 = i0Tile[gx], u = uTile[gx];
         if (i0 !== prevI0) {
@@ -229,6 +275,16 @@ export class GroundPainter {
           const d00 = wdist[k00], d10 = wdist[k10], d01 = wdist[k01], d11 = wdist[k11];
           wA = d00 + (d01 - d00) * v;
           dwA = (d10 + (d11 - d10) * v) - wA;
+          // Campina pura e fora das cinzas: sem tinta, pula as contas por pixel.
+          tinted = tA[k00] + tA[k10] + tA[k01] + tA[k11] > 0.02;
+          ashy = ash[k00] + ash[k10] + ash[k01] + ash[k11] > 0.02;
+          if (tinted) {
+            rA = tR[k00] + (tR[k01] - tR[k00]) * v; drA = (tR[k10] + (tR[k11] - tR[k10]) * v) - rA;
+            gA = tG[k00] + (tG[k01] - tG[k00]) * v; dgA = (tG[k10] + (tG[k11] - tG[k10]) * v) - gA;
+            bA = tB[k00] + (tB[k01] - tB[k00]) * v; dbA = (tB[k10] + (tB[k11] - tB[k10]) * v) - bA;
+            aA = tA[k00] + (tA[k01] - tA[k00]) * v; daA = (tA[k10] + (tA[k11] - tA[k10]) * v) - aA;
+          }
+          if (ashy) { sA = ash[k00] + (ash[k01] - ash[k00]) * v; dsA = (ash[k10] + (ash[k11] - ash[k10]) * v) - sA; }
         }
         const nb = rBig[gx], nm = rMid[gx], nf = rFine[gx];
         let best = t00, second = -1, margin = 1, waterW = t00 === G_WATER ? 1 : 0;
@@ -250,6 +306,8 @@ export class GroundPainter {
           margin = bs - ss;
         }
         let c = this.colorOf(best, gx, gy, nb, nm, nf, waterW, wA + dwA * u);
+        if (best === G_GRASS) { if (tinted) c = tint(c, rA + drA * u, gA + dgA * u, bA + dbA * u, aA + daA * u); }
+        else if (ashy && (best === G_ROCK || best === G_DIRT)) c = mix(c, 0x35303a, (sA + dsA * u) * (best === G_ROCK ? 0.62 : 0.45));
         if (margin < 0.07 && second >= 0) {
           if (best === G_WATER) c = margin < 0.04 ? PAL.foam : mix(c, PAL.foam, 0.45);
           else if (second === G_WATER) c = mix(c, 0x3a2a20, 0.35 * (1 - margin / 0.07));
@@ -284,6 +342,28 @@ export class GroundPainter {
         return shade(c, 0.95 + nf * 0.08);
       }
       case G_STONE: return this.flagstone(gx, gy, nb, nf);
+      case G_ROCK: {
+        // Rocha natural: placas largas, veios escuros e grãos claros.
+        let c = mix(0x6d6862, 0x928b80, nb * 0.75 + nm * 0.25);
+        const vein = SIN_LUT[((gx * 0.06 + gy * 0.17 + nm * 11) * SIN_K) & SIN_MASK];
+        if (vein > 0.93) c = mix(c, 0x3c3836, 0.4);
+        else if (vein < -0.9) c = mix(c, 0xb6ae9e, 0.22);
+        if (hash2(gx >> 1, gy >> 1) > 0.985) c = mix(c, 0xcfc8b8, 0.4);
+        return shade(c, 0.94 + nf * 0.1);
+      }
+      case G_PLANK: {
+        // Tabuado: tábuas de 8 px com emendas desencontradas e pregos.
+        const row = gy >> 3, py = gy & 7;
+        const lx = gx + ((hash2(row, 11) * 40) | 0);
+        const px = lx % 40;
+        if (py === 0 || px === 0) return 0x2e2018;
+        const h = hash2((lx / 40) | 0, row);
+        let c = mix(0x7a5632, 0x9a7244, h);
+        if (py === 1) c = mix(c, 0xd0a870, 0.22); else if (py === 7) c = mix(c, 0x2e2018, 0.3);
+        if ((px === 3 || px === 37) && (py === 2 || py === 5)) c = 0x3a2a20;
+        if (SIN_LUT[((gx * 0.5 + h * 30 + nm * 4) * SIN_K) & SIN_MASK] > 0.9) c = mix(c, 0x5a3e24, 0.3);
+        return shade(c, 0.95 + nf * 0.08);
+      }
       case G_BURNT: {
         // Cinzas: marrom acinzentado com manchas, brasas raras.
         let c = mix(0x3e3532, 0x5a4e46, nb * 0.7 + nm * 0.3);
@@ -350,7 +430,28 @@ export class GroundPainter {
         c.fillStyle = 'rgba(96,140,56,0.55)';
         for (let k = 0; k < 5; k++) { c.beginPath(); c.arc(ox + r(21 + k) * T, oy + r(26 + k) * T, 1.5 + r(31 + k) * 2.5, 0, Math.PI * 2); c.fill(); }
       }
-    } else if (g === G_WATER && r(0) < 0.12 && this.wdist[i] >= 2) {
+    } else if (g === G_ROCK) {
+      if (r(0) < 0.4) {
+        c.strokeStyle = 'rgba(34,30,32,0.55)'; c.lineWidth = 1;
+        c.beginPath();
+        let x = ox + r(1) * T, y = oy + r(2) * T;
+        c.moveTo(x, y);
+        for (let k = 0; k < 4; k++) { x += (r(k + 3) - 0.5) * 16; y += (r(k + 8) - 0.5) * 16; c.lineTo(x, y); }
+        c.stroke();
+      }
+    } else if (g === G_BURNT && m.biome[i] === B_ASH && r(0) < 0.16) {
+      // Fendas de brasa na terra queimada.
+      let x = ox + 4 + r(1) * (T - 8), y = oy + 4 + r(2) * (T - 8);
+      const pts: number[] = [x, y];
+      for (let k = 0; k < 5; k++) { x += (r(k + 3) - 0.5) * 11; y += (r(k + 8) - 0.5) * 11; pts.push(x, y); }
+      const line = (w: number, style: string) => {
+        c.strokeStyle = style; c.lineWidth = w; c.lineCap = 'round'; c.lineJoin = 'round';
+        c.beginPath(); c.moveTo(pts[0], pts[1]);
+        for (let k = 2; k < pts.length; k += 2) c.lineTo(pts[k], pts[k + 1]);
+        c.stroke();
+      };
+      line(3, 'rgba(20,12,14,0.6)'); line(1.3, 'rgba(255,106,32,0.8)'); line(0.5, 'rgba(255,224,150,0.85)');
+    } else if (g === G_WATER && r(0) < (m.biome[i] === B_MARSH ? 0.3 : 0.12) && this.wdist[i] >= 2) {
       // Vitórias-régias
       const px = ox + 6 + r(1) * (T - 12), py = oy + 6 + r(2) * (T - 12), s = 3.5 + r(3) * 2.5;
       c.fillStyle = 'rgba(10,30,50,0.4)'; c.beginPath(); c.ellipse(px + 1, py + 1.5, s, s * 0.8, 0, 0, Math.PI * 2); c.fill();
@@ -364,7 +465,9 @@ export class GroundPainter {
     const c = this.ctx, T = VPT;
     const ox = tx * T, oy = ty * T;
     const r = (k: number) => hash2(tx * 31 + k * 7, ty * 17 - k * 13);
-    const n = 2 + Math.floor(r(0) * 4);
+    const b = this.m.biome[ty * this.m.size + tx];
+    const blade = BLADE[b] ?? BLADE[0];
+    const n = (b === B_ASH || b === B_HIGHLAND ? 1 : 2) + Math.floor(r(0) * 4);
     c.lineCap = 'round';
     c.lineWidth = 1.3;
     for (let pass = 0; pass < 2; pass++) {
@@ -374,7 +477,7 @@ export class GroundPainter {
         const dark = r(k + 21) < 0.55;
         if (dark !== wantDark) continue;
         if (!any) {
-          c.strokeStyle = wantDark ? 'rgba(38,78,40,0.85)' : 'rgba(150,196,92,0.8)';
+          c.strokeStyle = wantDark ? blade[0] : blade[1];
           c.beginPath();
           any = true;
         }
@@ -389,7 +492,31 @@ export class GroundPainter {
       }
       if (any) c.stroke();
     }
-    if (r(90) < 0.07) {
+    if (b === B_GROVE && r(80) < 0.4) {
+      // Pétalas caídas.
+      for (let k = 0; k < 6; k++) {
+        const fx = ox + 2 + r(81 + k) * (T - 4), fy = oy + 2 + r(87 + k) * (T - 4);
+        c.fillStyle = k % 2 ? '#ffc8de' : '#f79cc0';
+        c.beginPath(); c.ellipse(fx, fy, 1.5, 0.9, r(60 + k) * 3, 0, Math.PI * 2); c.fill();
+      }
+    } else if (b === B_FOREST && r(80) < 0.07) {
+      // Cogumelos.
+      for (let k = 0; k < 3; k++) {
+        const fx = ox + 5 + r(81 + k) * (T - 10), fy = oy + 6 + r(87 + k) * (T - 10);
+        c.fillStyle = 'rgba(10,26,24,0.5)'; c.beginPath(); c.ellipse(fx + 0.5, fy + 1.6, 2.2, 1.2, 0, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#efe6d2'; c.fillRect(fx - 0.6, fy - 0.2, 1.4, 2.2);
+        c.fillStyle = '#c8452f'; c.beginPath(); c.ellipse(fx, fy - 0.6, 2.2, 1.5, 0, Math.PI, Math.PI * 2); c.fill();
+        c.fillStyle = '#fff3dc'; c.fillRect(fx - 1, fy - 1.6, 0.8, 0.8);
+      }
+    } else if ((b === B_HIGHLAND || b === B_ASH) && r(80) < 0.28) {
+      // Seixos.
+      for (let k = 0; k < 3; k++) {
+        const fx = ox + 3 + r(81 + k) * (T - 6), fy = oy + 3 + r(87 + k) * (T - 6), sz = 1.2 + r(70 + k) * 1.6;
+        c.fillStyle = 'rgba(24,20,28,0.45)'; c.beginPath(); c.ellipse(fx + 0.5, fy + 0.9, sz, sz * 0.7, 0, 0, Math.PI * 2); c.fill();
+        c.fillStyle = b === B_ASH ? '#5a5258' : '#9a9282'; c.beginPath(); c.ellipse(fx, fy, sz, sz * 0.7, 0, 0, Math.PI * 2); c.fill();
+      }
+    }
+    if (b !== B_ASH && b !== B_FOREST && r(90) < (b === B_MARSH || b === B_HIGHLAND ? 0.04 : 0.11)) {
       const cols = ['#fff6e0', '#ffd860', '#f490b0', '#b8d8ff'];
       const fc = cols[Math.floor(r(91) * cols.length)];
       for (let k = 0; k < 4; k++) {
@@ -428,6 +555,7 @@ export class GroundPainter {
       case 'bush': blob(T * 0.6, 0.34, 1, 2); break;
       case 'wall': blob(T * 0.72, 0.36, 2, 3); break;
       case 'shrine': blob(T * 0.85, 0.4); break;
+      case 'lantern': blob(T * 0.5, 0.4, 1, 2); break;
       default: break;
     }
   }

@@ -76,7 +76,7 @@ export interface Effect {
 export type PickupKind = 'herb' | 'chi' | 'tech' | 'element';
 export interface Pickup { id: number; kind: PickupKind; element: Element | null; tech: string | null; x: number; y: number; dead: boolean }
 
-export type ObjKind = 'tree' | 'rock' | 'bigrock' | 'bush' | 'wall' | 'shrine' | 'hill';
+export type ObjKind = 'tree' | 'rock' | 'bigrock' | 'bush' | 'wall' | 'shrine' | 'hill' | 'lantern';
 export interface WorldObject { id: number; kind: ObjKind; tx: number; ty: number; rot: number; variant: number; alive: boolean }
 
 export interface Shrine { id: number; x: number; y: number; cooldown: number }

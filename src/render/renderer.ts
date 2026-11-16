@@ -3,12 +3,12 @@ import { ELEMENT_COLOR } from '../sim/abilities';
 import { VIEW_RADIUS } from '../sim/config';
 import { VIEW } from './view';
 import { computeVisibility } from '../sim/los';
-import { G_WATER } from '../sim/map';
+import { B_ASH, B_FOREST, B_GROVE, B_HIGHLAND, B_MARSH, G_WATER, TREE_BAMBOO, TREE_CHERRY, TREE_DEAD, TREE_PINE } from '../sim/map';
 import type { Effect, Element, GameEvent, Pickup, Player, Projectile, WorldObject } from '../sim/types';
 import type { World } from '../sim/world';
 import { GroundPainter } from './ground';
 import {
-  bushModel, earthWallModel, herbModel, hillModel, pillarModel, playerModel, POSE_CAST, POSE_IDLE, POSE_WALK_A, POSE_WALK_B,
+  bushModel, earthWallModel, herbModel, hillModel, lanternModel, pillarModel, playerModel, POSE_CAST, POSE_IDLE, POSE_WALK_A, POSE_WALK_B,
   rockBallModel, rockModel, scrollModel, shrineModel, treeModel, wallModel, wallPostModel,
 } from './models';
 import { mix, PAL } from './palette';
@@ -25,7 +25,11 @@ const PLAYER_SCALE = 1.25;
 const WALK_SEQ = [POSE_WALK_A, POSE_IDLE, POSE_WALK_B, POSE_IDLE];
 export const UI_FONT = '"Zen Antique Soft", "Hiragino Mincho ProN", Georgia, serif';
 
-interface PView { stack: Stack; el: Element; label: Text; shadow: Sprite; alpha: number; elevS: number; castT: number; pose: number; hpS: number; hitT: number }
+interface PView {
+  stack: Stack; el: Element; label: Text; shadow: Sprite; alpha: number; elevS: number; castT: number; pose: number; hpS: number; hitT: number;
+  /** Rosto suavizado, inclinação atual (mundo, por unidade de altura) e direção do último golpe levado. */
+  rot: number; leanX: number; leanY: number; hitX: number; hitY: number;
+}
 interface EView { kind: string; decal?: Sprite; stack?: Stack; puffs?: Sprite[]; rings?: Container[]; root?: Container; glow?: Sprite }
 interface ProjView { sprite?: Sprite; stack?: Stack; glow?: Sprite; core?: Sprite; pool?: Sprite }
 interface PickView { stack?: Stack; glow: Sprite; beam?: Sprite }
@@ -81,6 +85,7 @@ export class Renderer {
   private hillViews = new Map<number, Stack>();
   private hillTiles: number[] = [];
   private shrineLights = new Map<number, Sprite>();
+  private lanternLights = new Map<number, Sprite>();
   private shrineById = new Map<number, World['map']['shrines'][number]>();
   private playerViews = new Map<number, PView>();
   private effectViews = new Map<number, EView>();
@@ -132,6 +137,16 @@ export class Renderer {
       this.lights.addChild(l);
       this.shrineLights.set(sh.id, l);
       this.shrineById.set(sh.id, sh);
+    }
+    // Poça de luz quente em volta de cada lanterna.
+    for (const o of world.map.objects) {
+      if (o.kind !== 'lantern') continue;
+      const l = new Sprite(TEX.glow);
+      l.anchor.set(0.5); l.tint = 0xff9838; l.blendMode = 'add';
+      l.position.set((o.tx + 0.5) * VPT, (o.ty + 0.5) * VPT);
+      l.scale.set((VPT * 5.4) / 64);
+      this.lights.addChild(l);
+      this.lanternLights.set(o.id, l);
     }
     const h = world.players[this.viewerId];
     this.cam.x = h.x; this.cam.y = h.y;
@@ -191,9 +206,20 @@ export class Renderer {
       const x = c.x + (Math.random() - 0.5) * 22, y = c.y + (Math.random() - 0.5) * 22;
       if (!this.isTileVisible(x, y)) continue;
       const water = m.ground[m.idx(Math.floor(x), Math.floor(y))] === G_WATER;
+      const b = m.biomeAt(x, y);
       if (water) {
         if (Math.random() < dt * 30) this.fx.emit({ x, y, z: 0.3, life: 0.5 + Math.random() * 0.4, size: 1.6, color: 0xdff6ff, alpha: 0.8, add: true, tex: 'spark', vx: 0.25 });
-      } else if (Math.random() < dt * 4) {
+      } else if (b === B_ASH) {
+        // Terra queimada: brasas sobem do chão e cinza cai devagar.
+        if (Math.random() < dt * 14) this.fx.emit({ x, y, z: 1, vx: 0.4 + Math.random() * 0.5, vy: (Math.random() - 0.5) * 0.4, vz: 7 + Math.random() * 8, life: 1.6 + Math.random() * 1.2, size: 1.8, color: Math.random() < 0.4 ? 0xffd070 : 0xff6a2a, alpha: 0.9, add: true, tex: 'spark' });
+        if (Math.random() < dt * 5) this.fx.emit({ x, y, z: 30 + Math.random() * 12, vx: 0.5, vy: 0.2, vz: -5, life: 4, size: 1.6, color: 0x9a929a, alpha: 0.5 });
+      } else if (b === B_HIGHLAND) {
+        // Planalto: riscos de vento rente ao chão.
+        if (Math.random() < dt * 5) this.fx.emit({ x, y, z: 3 + Math.random() * 12, vx: 7 + Math.random() * 4, vy: 2.2, life: 0.7, size: 2.4, color: 0xf0eadc, alpha: 0.28, tex: 'spark' });
+      } else if (b === B_GROVE) {
+        // Bosque: pétalas soltas no vento.
+        if (Math.random() < dt * 6) this.fx.emit({ x, y, z: 26 + Math.random() * 14, vx: 0.9 + Math.random() * 0.6, vy: 0.3, vz: -6, life: 4, size: 1.7, color: Math.random() < 0.5 ? 0xffc8de : 0xff9fc4 });
+      } else if (Math.random() < dt * (b === B_MARSH ? 10 : b === B_FOREST ? 6 : 3)) {
         // Vaga-lume: sobe devagar e some.
         this.fx.emit({ x, y, z: 4 + Math.random() * 10, vx: (Math.random() - 0.5) * 0.5, vy: (Math.random() - 0.5) * 0.5, vz: 2.5, life: 2 + Math.random() * 1.5, size: 2.2, color: 0xe4ff9c, alpha: 0.7, add: true, glow: true });
       }
@@ -476,8 +502,22 @@ export class Renderer {
       const elev = m.gh[idx] * VPF;
       const v = handle(this.objViews, o.id, o.tx, o.ty, () => this.makeObj(o), elev, 0, o.alive);
       // Cerejeira: pétalas caindo de vez em quando.
-      if (o.kind === 'tree' && o.variant === 2 && o.id % 3 === 0 && v?.root.parent && Math.random() < this.dt * 1.8 && this.vis[idx]) {
+      if (o.kind === 'tree' && o.variant === TREE_CHERRY && o.id % 2 === 0 && v?.root.parent && Math.random() < this.dt * 1.8 && this.vis[idx]) {
         this.fx.emit({ x: o.tx + 0.5 + (Math.random() - 0.5) * 1.2, y: o.ty + 0.5 + (Math.random() - 0.5) * 1.2, z: (elev + 40) / PU, vx: 0.5 + Math.random() * 0.4, vy: 0.2, vz: -7, life: 3.2, size: 1.7, color: Math.random() < 0.5 ? 0xffc8de : 0xff9fc4 });
+      }
+      if (o.kind === 'lantern') {
+        // Chama: tremula um pouco, cada lanterna no seu tempo. O brilho apaga junto com a névoa.
+        const fl = 0.8 + Math.sin(this.time * 7 + o.id * 2.3) * 0.08 + Math.sin(this.time * 17 + o.id) * 0.05;
+        const pool = this.lanternLights.get(o.id);
+        if (pool) pool.alpha = 0.5 * fl;
+        if (v && v.root.parent) {
+          const glow = v.root.getChildByLabel('glow') as Sprite | null;
+          if (glow) {
+            glow.alpha = 0.85 * fl * (1 - this.fogCur[idx]);
+            glow.position.set(0, -(elev + 21) * c.zoom * c.hz / c.gy);
+            glow.scale.set((c.zoom * 34) / 64);
+          }
+        }
       }
       if (o.kind === 'shrine') {
         const sh = this.shrineById.get(o.id);
@@ -548,13 +588,19 @@ export class Renderer {
   private makeObj(o: WorldObject): Stack {
     switch (o.kind) {
       case 'tree': {
-        // Variante 2 vira cerejeira só às vezes; senão, copa verde quente.
-        const tv = o.variant === 2 ? (o.id % 3 === 0 ? 2 : 3) : o.variant;
-        const s = new Stack(treeModel(tv), o.rot);
-        s.sway = o.variant === 1 ? 1.2 : 1.8; s.phase = o.tx * 0.7 + o.ty * 0.3;
+        const s = new Stack(treeModel(o.variant), o.rot);
+        s.sway = o.variant === TREE_PINE ? 1.2 : o.variant === TREE_BAMBOO ? 2.6 : o.variant === TREE_DEAD ? 0.4 : 1.8;
+        s.phase = o.tx * 0.7 + o.ty * 0.3;
         return s;
       }
-      case 'bush': { const s = new Stack(bushModel(o.variant), o.rot); s.sway = 0.6; s.phase = o.tx + o.ty; return s; }
+      case 'lantern': {
+        const s = new Stack(lanternModel(), 0);
+        const g = new Sprite(TEX.glow);
+        g.anchor.set(0.5); g.tint = 0xffa040; g.blendMode = 'add'; g.label = 'glow';
+        s.root.addChild(g);
+        return s;
+      }
+      case 'bush': { const s = new Stack(bushModel(o.variant), o.rot); s.sway = o.variant === 3 ? 1.5 : 0.6; s.phase = o.tx + o.ty; return s; }
       case 'rock': return new Stack(rockModel(false, o.variant), o.rot);
       case 'bigrock': return new Stack(rockModel(true, o.variant), o.rot);
       case 'wall': {
@@ -593,7 +639,8 @@ export class Renderer {
       v.hitT = Math.max(0, v.hitT - dt);
       // Barra fantasma: desce devagar depois do dano; cura acompanha na hora.
       v.hpS = p.hp >= v.hpS ? p.hp : Math.max(p.hp, v.hpS - dt * 38);
-      const pose = v.castT > 0 ? POSE_CAST : p.moving ? WALK_SEQ[Math.floor(this.time * 9 + p.id) % 4] : POSE_IDLE;
+      const cyc = this.time * 9 + p.id;
+      const pose = v.castT > 0 ? POSE_CAST : p.moving ? WALK_SEQ[Math.floor(cyc) % 4] : POSE_IDLE;
       if (v.el !== p.active || v.pose !== pose) {
         v.stack.setModel(playerModel(p.active, p.id % 8, pose));
         v.el = p.active; v.pose = pose;
@@ -606,11 +653,29 @@ export class Renderer {
       const gh = m.heightAt(x, y);
       const targetElev = (gh + p.elev) * VPF;
       v.elevS += (targetElev - v.elevS) * Math.min(1, dt * 14);
-      const bob = pose === POSE_IDLE && p.moving ? 0.8 : 0;
+      // Passada: o corpo sobe na troca de perna e desce no apoio, em curva contínua.
+      const bob = p.moving && v.castT <= 0 ? 0.9 * (0.5 - 0.5 * Math.cos(Math.PI * (cyc - 0.5))) : 0;
       project(c, x, y, this.tmp);
-      v.stack.rot = p.facing;
+      // O rosto gira até a mira em vez de pular (bots trocam de alvo de um tick para o outro).
+      const dr = Math.atan2(Math.sin(p.facing - v.rot), Math.cos(p.facing - v.rot));
+      v.rot += dr * Math.min(1, dt * (p.id === viewer.id ? 30 : 16));
+      v.stack.rot = v.rot;
+      // Inclinação: para a frente ao correr, bem mais no impulso, e para trás por um instante ao levar um golpe.
+      const hk = Math.min(1, v.hitT / 0.16);
+      let lx = 0, ly = 0;
+      if (p.dashT > 0) { const l = Math.hypot(p.dashVX, p.dashVY) || 1; lx = (p.dashVX / l) * 0.3; ly = (p.dashVY / l) * 0.3; }
+      else if (p.moving) { const l = Math.hypot(p.vx, p.vy); if (l > 0.5) { lx = (p.vx / l) * 0.08; ly = (p.vy / l) * 0.08; } }
+      const lk = Math.min(1, dt * 12);
+      v.leanX += (lx - v.leanX) * lk; v.leanY += (ly - v.leanY) * lk;
+      const wx = v.leanX + v.hitX * hk * 0.2, wy = v.leanY + v.hitY * hk * 0.2;
+      // Em passos de 1/256: parado ou em velocidade constante, o boneco não refaz o empilhamento todo quadro.
+      const q = (n: number) => Math.round(n * 256) / 256;
+      v.stack.leanX = q(wx * c.cos - wy * c.sin);
+      v.stack.leanY = q((wx * c.sin + wy * c.cos) * c.gy);
+      // Respiração parado, esticada ao conjurar e amassada ao levar golpe.
+      v.stack.stretch = q(1 + (p.moving ? 0 : Math.sin(this.time * 2.4 + p.id * 1.7) * 0.012) + Math.max(0, v.castT / 0.28) * 0.05 - hk * 0.06);
       // Golpe: o boneco "salta" de tamanho por um instante.
-      const punch = 1 + Math.min(1, v.hitT / 0.16) * 0.14;
+      const punch = 1 + hk * 0.14;
       v.stack.place(this.tmp.x, this.tmp.y, c.angle, c.zoom * PLAYER_SCALE * punch, (v.elevS + bob) / PLAYER_SCALE / punch);
       v.stack.root.zIndex = this.sortKey(this.tmp.y, v.elevS) + 1;
       v.stack.root.alpha = v.alpha;
@@ -673,7 +738,7 @@ export class Renderer {
     const shadow = new Sprite(TEX.blob);
     shadow.anchor.set(0.5); shadow.tint = 0x100c24;
     this.decals.addChild(shadow);
-    return { stack, el: p.active, label, shadow, alpha: 0, elevS: 0, castT: 0, pose: POSE_IDLE, hpS: p.hp, hitT: 0 };
+    return { stack, el: p.active, label, shadow, alpha: 0, elevS: 0, castT: 0, pose: POSE_IDLE, hpS: p.hp, hitT: 0, rot: p.facing, leanX: 0, leanY: 0, hitX: 0, hitY: 0 };
   }
 
   /** Anel sob os pés de quem a câmera segue, seta da mira e a luz quente em volta. Ficam no plano do chão, já na tela. */
@@ -1166,7 +1231,12 @@ export class Renderer {
           this.wave(e.x, e.y, 0.15, 0.55 + Math.min(1.1, e.amount * 0.035), 0.3, mix(col, 0xffffff, 0.35), 0.7);
           this.addNum(e.x, e.y, e.amount, e.target === this.viewerId ? 0xff6a5a : e.source === this.viewerId ? 0xffe08a : 0xfff2d0);
           const tv = this.playerViews.get(e.target);
-          if (tv) tv.hitT = 0.16;
+          if (tv) {
+            tv.hitT = 0.16;
+            const src = e.source >= 0 ? w.players[e.source] : null;
+            const hl = src ? Math.hypot(e.x - src.x, e.y - src.y) : 0;
+            tv.hitX = hl > 0.01 ? (e.x - src!.x) / hl : 0; tv.hitY = hl > 0.01 ? (e.y - src!.y) / hl : 0;
+          }
           if (e.target === this.viewerId) this.addShake(Math.min(8, 2 + e.amount * 0.25));
           break;
         }

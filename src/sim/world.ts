@@ -58,7 +58,8 @@ export class World {
     }
     this.aliveCount = this.players.length;
     for (const lp of this.map.loot) {
-      const r = this.rng.next();
+      // Dentro dos marcos sai mais pergaminho: vale o risco de ir até lá.
+      const r = lp.rich ? 0.4 + this.rng.next() * 0.6 : this.rng.next();
       if (r < 0.28) this.addPickup('herb', null, null, lp.x, lp.y);
       else if (r < 0.52) this.addPickup('chi', null, null, lp.x, lp.y);
       else if (r < 0.84) { const el = this.rng.pick(ELEMENTS); this.addPickup('tech', el, this.rng.pick(KIT[el].techs.slice(1)), lp.x, lp.y); }

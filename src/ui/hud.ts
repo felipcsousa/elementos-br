@@ -1,6 +1,6 @@
 import { ABILITIES, ammoOf, ELEMENT_COLOR, ELEMENT_NAME, KIT } from '../sim/abilities';
 import { MASTERY_XP, MAX_CHI, MAX_HP, ZONE_PHASES } from '../sim/config';
-import { G_DIRT, G_SAND, G_STONE, G_WATER } from '../sim/map';
+import { B_ASH, G_BURNT, G_DIRT, G_PLANK, G_ROCK, G_SAND, G_STONE, G_WATER } from '../sim/map';
 import type { Element, GameEvent } from '../sim/types';
 import type { World } from '../sim/world';
 import type { Renderer } from '../render/renderer';
@@ -10,6 +10,11 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
 /** Cor do elemento clareada para texto sobre laca escura (terra pura fica apagada). */
 const ink = (el: Element) => `color-mix(in srgb, ${hex(ELEMENT_COLOR[el])} 78%, #fff)`;
+/** Minimapa: grama de cada região e copa de cada árvore, para as regiões se lerem de relance. */
+const MINI_GRASS = [0x4c8038, 0x2c5c44, 0x6ea257, 0x8f8c50, 0x47663c, 0x5c5646];
+const MINI_TREE = ['#1f5a40', '#17463a', '#e79ab3', '#3f7a34', '#7cb44a', '#2e2628'];
+const mixRgb = (a: number, b: number, t: number) =>
+  (Math.round(((a >> 16) & 255) * (1 - t) + ((b >> 16) & 255) * t) << 16) | (Math.round(((a >> 8) & 255) * (1 - t) + ((b >> 8) & 255) * t) << 8) | Math.round((a & 255) * (1 - t) + (b & 255) * t);
 const rgb = (c: number, k = 1) => `rgb(${Math.round(((c >> 16) & 255) * k)},${Math.round(((c >> 8) & 255) * k)},${Math.round((c & 255) * k)})`;
 
 function fmtTime(s: number) {
@@ -71,12 +76,15 @@ export class Hud {
       const i = y * S + x, g = m.ground[i];
       // Variação leve por tile, para o terreno não ficar chapado.
       const n = 0.94 + (((x * 73856093) ^ (y * 19349663)) >>> 0) % 13 / 100;
-      let col = 0x4c8038;
+      let col = MINI_GRASS[m.biome[i]] ?? 0x4c8038;
       if (g === G_WATER) col = isWater(x - 1, y) && isWater(x + 1, y) && isWater(x, y - 1) && isWater(x, y + 1) ? 0x1d5686 : 0x2f86ad;
       else if (g === G_SAND) col = 0xd6bb80;
       else if (g === G_DIRT) col = 0x94693f;
       else if (g === G_STONE) col = 0x8d867a;
-      if (m.gh[i]) col = 0x74a549;
+      else if (g === G_ROCK) col = m.biome[i] === B_ASH ? 0x4e4850 : 0x7b756c;
+      else if (g === G_PLANK) col = 0xa87a44;
+      else if (g === G_BURNT) col = 0x4a3f3a;
+      if (m.gh[i]) col = mixRgb(col, 0xb8d870, 0.4);
       ctx.fillStyle = rgb(col, n);
       ctx.fillRect(x * K, y * K, K, K);
       if (m.gh[i]) {
@@ -94,7 +102,8 @@ export class Hud {
       const cx = o.tx * K + K / 2, cy = o.ty * K + K / 2;
       if (o.kind === 'wall') { ctx.fillStyle = '#d8c9a6'; ctx.fillRect(o.tx * K, o.ty * K, K, K); ctx.fillStyle = '#2c6565'; ctx.fillRect(o.tx * K + 1, o.ty * K + 1, K - 2, K - 2); continue; }
       if (o.kind === 'shrine' || o.kind === 'hill') continue;
-      ctx.fillStyle = o.kind === 'tree' ? (o.variant === 2 && o.id % 3 === 0 ? '#e79ab3' : '#1f5a40') : o.kind === 'bush' ? '#3a7f45' : '#77726a';
+      if (o.kind === 'lantern') { ctx.fillStyle = '#ffc45a'; ctx.fillRect(cx - 1, cy - 1, 2, 2); continue; }
+      ctx.fillStyle = o.kind === 'tree' ? MINI_TREE[o.variant] ?? '#1f5a40' : o.kind === 'bush' ? (o.variant === 4 ? '#8a7a44' : '#3a7f45') : '#77726a';
       ctx.beginPath(); ctx.arc(cx, cy, o.kind === 'tree' || o.kind === 'bigrock' ? 2.1 : 1.5, 0, Math.PI * 2); ctx.fill();
     }
     // Um véu da cor da névoa aproxima o mapa do tom da interface.
@@ -200,7 +209,8 @@ export class Hud {
     const ph = ZONE_PHASES[Math.min(z.phase, ZONE_PHASES.length - 1)];
     const timer = z.done ? 'Zona final' : `${z.shrinking ? 'Fechando' : 'Fecha em'} <b>${fmtTime(z.timer)}</b>`;
     putHtml($('zoneinfo'), `<div class="zt${z.shrinking && !z.done ? ' closing' : ''}">${timer}</div>` +
-      `<div class="zc">${glyph(z.element, zc, 15)}<span>Cataclismo: <b style="color:${ink(z.element)}">${ELEMENT_NAME[z.element]}</b></span></div>`, this.cache.zone);
+      `<div class="zc">${glyph(z.element, zc, 15)}<span>Cataclismo: <b style="color:${ink(z.element)}">${ELEMENT_NAME[z.element]}</b></span></div>` +
+      `<div class="zp">${w.map.placeName(p.x, p.y)}</div>`, this.cache.zone);
     const prog = $('zoneprog');
     const frac = z.done ? 0 : Math.max(0, Math.min(1, z.timer / (z.shrinking ? ph.shrink : ph.wait)));
     const closing = z.shrinking && !z.done;

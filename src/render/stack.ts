@@ -1,5 +1,5 @@
 import { Container, Sprite, type Texture } from 'pixi.js';
-import { TEX_RES, type StackModel } from './voxel';
+import type { StackModel } from './voxel';
 import { VIEW } from './view';
 
 /** De onde vem a luz, na tela (esquerda, um pouco para baixo). Fixa: o objeto gira, a luz não. */
@@ -17,12 +17,18 @@ export class Stack {
   private outlZ: number[] = [];
   private bucket = -1;
   private lr = NaN; private lz = NaN; private le = NaN; private ls = NaN;
+  private llx = 0; private lly = 0; private lst = 1;
   private dirty = true;
+  /**
+   * Inclinação (personagens): deslocamento na tela por unidade de altura, em unidades do modelo.
+   * `stretch` multiplica o passo vertical entre fatias (esticar e amassar).
+   */
+  leanX = 0; leanY = 0; stretch = 1;
   /** Balanço no topo (voxels), para árvores. */
   sway = 0;
   phase = 0;
   /** Altura em voxels do modelo (para rótulos/efeitos). */
-  get height() { return this.model.h; }
+  get height() { return this.model.h / this.model.res; }
 
   constructor(public model: StackModel, public rot = 0) {
     this.build();
@@ -109,35 +115,41 @@ export class Stack {
       this.bucket = b;
     }
     const sway = this.sway ? Math.round(Math.sin(time * 1.3 + this.phase) * this.sway * zoom * 6) / 6 : 0;
-    const geomSame = !this.dirty && r === this.lr && zoom === this.lz && elevVox === this.le;
+    const geomSame = !this.dirty && r === this.lr && zoom === this.lz && elevVox === this.le
+      && this.leanX === this.llx && this.leanY === this.lly && this.stretch === this.lst;
     if (geomSame && sway === this.ls) return;
     const hInv = 1 / m.h;
     if (geomSame) {
       this.ls = sway;
+      const lx = (this.leanX * zoom) / m.res;
       for (let i = 0; i < this.color.length; i++) {
         const z = this.colorZ[i] * hInv;
-        this.color[i].x = sway * z * z;
+        this.color[i].x = sway * z * z + lx * this.colorZ[i];
       }
       for (let k = 0; k < this.outl.length; k++) {
         const z = this.outlZ[k] * hInv;
-        this.outl[k].x = sway * z * z;
+        this.outl[k].x = sway * z * z + lx * this.outlZ[k];
       }
       return;
     }
     this.dirty = false;
     this.lr = r; this.lz = zoom; this.le = elevVox; this.ls = sway;
+    this.llx = this.leanX; this.lly = this.leanY; this.lst = this.stretch;
     // Inclinação: as fatias giram e depois o conjunto é achatado no Y da tela (gy).
     // O passo vertical entre fatias, já na tela, é hz * zoom; dentro do root achatado, divide por gy.
     this.root.scale.set(1, VIEW.gy);
     const kz = zoom * VIEW.hz / VIEW.gy;
-    const sc = zoom / TEX_RES;
+    const rs = 1 / m.res;
+    const sc = zoom / (m.K * m.res);
+    // Inclinação: cada fatia desliza na tela conforme a altura. O root já achata o Y, então divide por gy.
+    const lx = this.leanX * zoom, ly = (this.leanY * zoom) / VIEW.gy, st = this.stretch;
     for (let i = 0; i < this.color.length; i++) {
-      const s = this.color[i], zi = this.colorZ[i];
+      const s = this.color[i], zu = this.colorZ[i] * rs;
       s.rotation = r;
       s.scale.set(sc);
-      s.y = -(zi + elevVox) * kz;
-      const z = zi * hInv;
-      s.x = sway ? sway * z * z : 0;
+      s.y = -(zu * st + elevVox) * kz + ly * zu;
+      const z = this.colorZ[i] * hInv;
+      s.x = (sway ? sway * z * z : 0) + lx * zu;
     }
     for (let k = 0; k < this.extra.length; k++) {
       const s = this.extra[k];
@@ -146,12 +158,12 @@ export class Stack {
       s.y = -(this.extraZ[k] + elevVox) * kz;
     }
     for (let k = 0; k < this.outl.length; k++) {
-      const s = this.outl[k], zi = this.outlZ[k];
+      const s = this.outl[k], zu = this.outlZ[k] * rs;
       s.rotation = r;
       s.scale.set(sc);
-      s.y = -(zi + elevVox) * kz;
-      const z = zi * hInv;
-      s.x = sway ? sway * z * z : 0;
+      s.y = -(zu * st + elevVox) * kz + ly * zu;
+      const z = this.outlZ[k] * hInv;
+      s.x = (sway ? sway * z * z : 0) + lx * zu;
     }
   }
 }

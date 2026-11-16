@@ -1,5 +1,6 @@
 import type { Element } from '../sim/types';
 import { mix, PAL, shade } from './palette';
+import { ELEMENT_LOOK } from './character';
 import { bake, EMIT, Vox, type StackModel } from './voxel';
 
 export { VPF, VPT } from './scale';
@@ -104,13 +105,110 @@ function treePine(): StackModel {
   return bake(v, { seed: 21, outline: 2 });
 }
 
-export function treeModel(variant: number): StackModel {
-  return cached('tree' + variant, () => (variant === 1 ? treePine() : treeRound(variant)));
+/** Touceira de bambu: colmos finos com nós e tufos de folha no alto. */
+function treeBamboo(): StackModel {
+  const v = new Vox(44, 44, 70);
+  const c = 21.5;
+  const stalks: [number, number, number, number, number][] = [];
+  for (let k = 0; k < 7; k++) {
+    const a = k * 2.4 + 0.5, r = 2 + h3(k, 1, 5) * 6.5;
+    const H = 46 + h3(k, 2, 5) * 20, lean = 2 + h3(k, 3, 5) * 5;
+    stalks.push([c + Math.cos(a) * r, c + Math.sin(a) * r, H, Math.cos(a) * lean, Math.sin(a) * lean]);
+  }
+  for (const [x, y, H, lx, ly] of stalks) {
+    v.line3(x, y, 0, x + lx, y + ly, H, 1.5, 1.1, (_x, _y, z) => (z % 8 === 7 ? 0x4a7030 : z % 8 === 0 ? 0xb4d070 : mix(0x6f9a3c, 0x8cb84a, h3(Math.round(x), Math.round(y), z >> 3))), 1);
+  }
+  const col = foliage([0x3f7a34, 0x5c9a3e, 0x7cb44a, 0xa2cc5c], 33, 30, 68);
+  stalks.forEach(([x, y, H, lx, ly], k) => {
+    for (let q = 0; q < 3; q++) {
+      const t = 1 - q * 0.2, a = k * 1.9 + q * 2.1;
+      const px = x + lx * t + Math.cos(a) * 3.5, py = y + ly * t + Math.sin(a) * 3.5;
+      v.ellipsoid(px, py, H * t - 1, 5.2 - q * 0.6, 4.6 - q * 0.5, 3.4, col, 2 + ((k + q) % 6));
+    }
+  });
+  return bake(v, { seed: 33, outline: 2 });
 }
 
+/** Árvore seca da terra queimada: tronco torto, galhos nus e brasas na casca. */
+function treeDead(): StackModel {
+  const v = new Vox(46, 46, 58);
+  const c = 22.5;
+  const char = (x: number, y: number, z: number) => mix(pick([0x2e2628, 0x3a3032, 0x262022], x, y, Math.floor(z / 3)), 0x5a4a44, h3(x, y, z, 9) > 0.86 ? 0.5 : 0);
+  v.line3(c, c, 0, c + 2.5, c - 1.5, 26, 3.6, 2.4, char, 1);
+  for (let k = 0; k < 4; k++) { const a = k * 1.6 + 0.4; v.line3(c, c, 2, c + Math.cos(a) * 6.5, c + Math.sin(a) * 6.5, 0, 2.2, 1, char, 1); }
+  const limbs: [number, number, number, number][] = [[0.3, 13, 44, 24], [2.2, 12, 50, 26], [4.1, 14, 40, 20], [5.3, 9, 54, 28], [1.2, 8, 36, 16]];
+  limbs.forEach(([a, r, z, z0], k) => {
+    const ex = c + 2 + Math.cos(a) * r, ey = c - 1 + Math.sin(a) * r;
+    v.line3(c + 2, c - 1, z0, ex, ey, z, 2.1, 1, char, 2 + k);
+    v.line3(ex, ey, z, ex + Math.cos(a + 0.9) * 5, ey + Math.sin(a + 0.9) * 5, z + 5, 1, 0.5, char, 2 + k);
+    v.line3((c + 2 + ex) / 2, (c - 1 + ey) / 2, (z0 + z) / 2, (c + 2 + ex) / 2 + Math.cos(a - 1.1) * 5, (c - 1 + ey) / 2 + Math.sin(a - 1.1) * 5, (z0 + z) / 2 + 6, 1, 0.5, char, 2 + k);
+  });
+  // Brasas vivas em fendas da casca.
+  for (let i = 0; i < 26; i++) {
+    const z = 3 + Math.floor(h3(i, 1, 44) * 24), a = h3(i, 2, 44) * Math.PI * 2;
+    for (let r = 5; r >= 0; r -= 0.5) {
+      const x = Math.round(c + 1 + (z / 26) * 1.5 + Math.cos(a) * r), y = Math.round(c - (z / 26) + Math.sin(a) * r);
+      if (v.has(x, y, z)) { v.set(x, y, z, i % 3 === 0 ? 0xffd070 : 0xff7a2a, EMIT); break; }
+    }
+  }
+  return bake(v, { seed: 44, outline: 2 });
+}
+
+/** Variantes: 0 copa verde, 1 pinheiro, 2 cerejeira, 3 copa verde quente, 4 bambu, 5 árvore seca. */
+export function treeModel(variant: number): StackModel {
+  return cached('tree' + variant, () => (variant === 1 ? treePine() : variant === 4 ? treeBamboo() : variant === 5 ? treeDead() : treeRound(variant)));
+}
+
+/** Lanterna de pedra: base, coluna, caixa de luz e chapéu. */
+export function lanternModel(): StackModel {
+  return cached('lantern', () => {
+    const v = new Vox(22, 22, 34);
+    const c = 10.5;
+    const stone = (x: number, y: number, z: number) => mix(pick(PAL.stone, x >> 1, y >> 1, z >> 1), 0x5e5850, h3(x, y, z, 5) * 0.2);
+    v.box(4, 4, 0, 17, 17, 2, stone, 1);
+    v.box(6, 6, 3, 15, 15, 4, stone, 2);
+    v.cyl(c, c, 5, 15, (z) => 2.6 - (z - 5) * 0.05, stone, 3);
+    v.box(5, 5, 16, 16, 16, 17, stone, 4);
+    v.box(6, 6, 18, 15, 15, 24, (x, y, z) => {
+      const win = z >= 19 && z <= 23 && ((x > 7 && x < 14) || (y > 7 && y < 14));
+      return win ? (z > 21 ? 0xfff0b0 : 0xffc45a) : 0x5e5850;
+    }, 5);
+    for (let z = 19; z <= 23; z++) for (let a = 8; a <= 13; a++) {
+      const col = z > 21 ? 0xfff0b0 : 0xffc45a;
+      v.set(6, a, z, col, EMIT); v.set(15, a, z, col, EMIT); v.set(a, 6, z, col, EMIT); v.set(a, 15, z, col, EMIT);
+    }
+    for (let k = 0; k <= 5; k++) {
+      const s = 9.5 - k * 1.7;
+      v.box(c - s, c - s, 25 + k, c + s, c + s, 25 + k, (x, y) => (k >= 4 ? PAL.roofDark : (x + y) % 4 === 0 ? 0x245757 : pick(PAL.roof, x, y, k)), 6);
+    }
+    v.ellipsoid(c, c, 31.5, 1.3, 1.3, 1.6, PAL.gold, 7);
+    return bake(v, { seed: 61, outline: 2 });
+  });
+}
+
+/** Variantes: 0 quente, 1 fria, 2 com flores, 3 juncos (alagado), 4 seca (planalto e cinzas). */
 export function bushModel(variant: number): StackModel {
   return cached('bush' + variant, () => {
+    if (variant === 3) {
+      // Juncos: hastes finas de alturas diferentes, algumas com espiga.
+      const v = new Vox(34, 34, 30);
+      for (let k = 0; k < 26; k++) {
+        const a = h3(k, 1, 7) * Math.PI * 2, r = Math.sqrt(h3(k, 2, 7)) * 12.5;
+        const x = 16.5 + Math.cos(a) * r, y = 16.5 + Math.sin(a) * r, H = 13 + h3(k, 3, 7) * 13;
+        const lx = (h3(k, 4, 7) - 0.5) * 5, ly = (h3(k, 5, 7) - 0.5) * 5;
+        v.line3(x, y, 0, x + lx, y + ly, H, 1.3, 0.8, (_x, _y, z) => mix(0x3f6a34, 0x8cb04a, Math.min(1, z / 22)), 1 + (k % 9));
+        if (k % 3 === 0) v.line3(x + lx, y + ly, H - 0.5, x + lx * 1.1, y + ly * 1.1, H + 3.5, 1.5, 1.3, 0x6a4628, 11);
+      }
+      return bake(v, { seed: 37, outline: 1.6 });
+    }
     const v = new Vox(34, 34, 20);
+    if (variant === 4) {
+      const col = foliage([0x5a4a2c, 0x7a6a3a, 0x9a8848, 0xb8a85a], 34, 0, 16);
+      const blobs: [number, number, number, number, number][] = [[16.5, 16.5, 5, 9, 6.5], [10, 13, 7, 5.5, 5], [22, 19, 7, 5.5, 5], [16, 22, 8, 4.5, 4.5]];
+      blobs.forEach(([x, y, z, r, rz], k) => v.ellipsoid(x, y, z, r, r * 0.95, rz, col, 2 + k));
+      for (let k = 0; k < 7; k++) { const a = k * 0.9; v.line3(16.5, 16.5, 4, 16.5 + Math.cos(a) * 12, 16.5 + Math.sin(a) * 12, 13 + (k % 3) * 2, 1, 0.5, 0x4a3a26, 9); }
+      return bake(v, { seed: 34, outline: 2 });
+    }
     const pal = variant === 1 ? [0x1f5a40, ...PAL.leaf] : [0x2f5e2c, ...PAL.leafWarm];
     const col = foliage(pal, 30 + variant, 0, 18);
     const blobs: [number, number, number, number, number][] = [
@@ -132,7 +230,7 @@ export function bushModel(variant: number): StackModel {
 }
 
 // ---------------- Pedras e ruínas ----------------
-function facetRock(v: Vox, cx: number, cy: number, cz: number, rx: number, ry: number, rz: number, seed: number, planes: number, mossFrom: number) {
+function facetRock(v: Vox, cx: number, cy: number, cz: number, rx: number, ry: number, rz: number, seed: number, planes: number, mossFrom: number, basalt = false) {
   const P: number[][] = [];
   for (let k = 0; k < planes; k++) {
     const a = h3(k, 1, seed) * Math.PI * 2, el = (h3(k, 2, seed) - 0.25) * 1.3;
@@ -149,9 +247,10 @@ function facetRock(v: Vox, cx: number, cy: number, cz: number, rx: number, ry: n
       if (d - p[3] > bestV) { bestV = d - p[3]; best = k; }
     }
     if (!inside || px * px + py * py + pz * pz > 1.25) continue;
-    const tone = [PAL.stone[0], PAL.stone[1], PAL.stone[2], 0x857e72][best % 4];
-    v.set(x, y, z, mix(tone, 0x5e5850, h3(x >> 2, y >> 2, z >> 2, seed) * 0.25), 1 + (best % 12));
+    const tone = basalt ? [0x4a444c, 0x3e3a42, 0x565058, 0x45404a][best % 4] : [PAL.stone[0], PAL.stone[1], PAL.stone[2], 0x857e72][best % 4];
+    v.set(x, y, z, mix(tone, basalt ? 0x2a2630 : 0x5e5850, h3(x >> 2, y >> 2, z >> 2, seed) * 0.25), 1 + (best % 12));
   }
+  if (basalt) return; // rocha da terra queimada: escura e sem musgo
   // Musgo no topo
   for (let y = 0; y < v.d; y++) for (let x = 0; x < v.w; x++) {
     for (let z = v.h - 1; z >= 0; z--) {
@@ -165,15 +264,17 @@ function facetRock(v: Vox, cx: number, cy: number, cz: number, rx: number, ry: n
   }
 }
 
+/** Variantes 0 a 2: pedra com musgo. 3 a 5: basalto da terra queimada. */
 export function rockModel(big: boolean, variant: number): StackModel {
   return cached(`rock${big ? 'B' : 's'}${variant}`, () => {
+    const basalt = variant >= 3;
     if (big) {
       const v = new Vox(36, 36, 34);
-      facetRock(v, 17.5, 17.5, 8, 15, 13.5, 24, 40 + variant, 10, 20);
+      facetRock(v, 17.5, 17.5, 8, 15, 13.5, 24, 40 + variant, 10, 20, basalt);
       return bake(v, { seed: 45 + variant, outline: 2 });
     }
     const v = new Vox(26, 26, 18);
-    facetRock(v, 12.5, 12.5, 3, 11, 9.5, 14, 50 + variant, 8, 10);
+    facetRock(v, 12.5, 12.5, 3, 11, 9.5, 14, 50 + variant, 8, 10, basalt);
     return bake(v, { seed: 55 + variant, outline: 2 });
   });
 }
@@ -406,131 +507,7 @@ export function herbModel(): StackModel {
   });
 }
 
-// ---------------- Personagens ----------------
-export interface ElementLook { robe: number; trim: number; belt: number; pants: number; glow: number }
-export const ELEMENT_LOOK: Record<Element, ElementLook> = {
-  fire: { robe: 0xb8402a, trim: 0xf2b84a, belt: 0x3a1a14, pants: 0x4a2018, glow: 0xffd070 },
-  water: { robe: 0x2b6fb8, trim: 0xdff4ff, belt: 0x173a66, pants: 0x1f3d66, glow: 0xbff4ff },
-  earth: { robe: 0x9a6a38, trim: 0x6b8f3a, belt: 0x4a3424, pants: 0x4a3a24, glow: 0xffe2a0 },
-  air: { robe: 0xdfe9e4, trim: 0x4fb3c8, belt: 0x2f6f80, pants: 0x7a8f96, glow: 0xffffff },
-};
-/** Compatibilidade: cor de túnica/detalhe por elemento. */
-export const ELEMENT_ROBE = ELEMENT_LOOK;
-
-const SKINS = [0xf3cfa8, 0xdcaa7c, 0xb57f55, 0x80553a];
-const HAIRS = [0x3a2a3a, 0x6a3c28, 0x26203a, 0xa8642e];
-
-export const POSE_IDLE = 0, POSE_WALK_A = 1, POSE_WALK_B = 2, POSE_CAST = 3;
-
-/**
- * Personagem chibi (cabeça grande, olhos grandes), túnica com gola cruzada e faixa na cintura.
- * Frente = +x. Poses: parado, passo A, passo B, conjurando.
- */
-export function playerModel(el: Element, look: number, pose = 0): StackModel {
-  return cached(`pl${el}${look}p${pose}`, () => {
-    const v = new Vox(28, 28, 44);
-    const cx = 13.5, cy = 13.5;
-    const L = ELEMENT_LOOK[el];
-    const skin = SKINS[look % SKINS.length], hair = HAIRS[(look >> 1) % HAIRS.length];
-    const style = (look + (el === 'fire' ? 0 : el === 'water' ? 1 : el === 'air' ? 2 : 3)) % 4;
-    const s = pose === POSE_WALK_A ? 1 : pose === POSE_WALK_B ? -1 : 0;
-    const boots = 0x2e2026;
-
-    // Pernas e botas
-    for (const side of [-1, 1]) {
-      const y = cy + side * 2.6;
-      const fx = cx + s * side * 2.8, lift = s * side < 0 ? 1.2 : 0;
-      v.line3(cx, y, 9, fx, y, 2.5 + lift, 1.9, 1.7, L.pants, 1);
-      v.ellipsoid(fx + 1, y, 1.3 + lift, 2.8, 1.9, 1.4, boots, 9);
-    }
-    // Túnica: saia que abre embaixo + tronco
-    for (let z = 5; z <= 19; z++) {
-      const k = (z - 5) / 14;
-      const rx = z <= 13 ? 5.6 - k * 1.2 : 4.6 - (z - 13) * 0.05;
-      const ry = z <= 13 ? 6.6 - k * 1.4 : 5.8 - Math.max(0, z - 17) * 0.5;
-      for (let y = 0; y < 28; y++) for (let x = 0; x < 28; x++) {
-        const dx = (x - cx + 0.3) / rx, dy = (y - cy) / ry;
-        if (dx * dx + dy * dy > 1) continue;
-        // Gola cruzada: faixa diagonal na frente
-        const front = x - cx > rx * 0.45;
-        const cross = front && z >= 12 && Math.abs((y - cy) - (z - 15.5) * 0.9) < 0.9;
-        const hem = z <= 6;
-        v.set(x, y, z, cross || hem ? L.trim : L.robe, cross || hem ? 3 : 2);
-      }
-    }
-    // Faixa da cintura com nó atrás
-    for (let z = 11; z <= 12; z++) for (let y = 0; y < 28; y++) for (let x = 0; x < 28; x++) {
-      const dx = (x - cx + 0.3) / 5.2, dy = (y - cy) / 6.1;
-      if (dx * dx + dy * dy <= 1) v.set(x, y, z, L.belt, 4);
-    }
-    v.ellipsoid(cx - 5.2, cy + 1.5, 11.5, 1.4, 1.8, 1.6, L.belt, 4);
-    v.line3(cx - 5.4, cy + 2.2, 10.5, cx - 6.4 - Math.abs(s), cy + 3, 5, 0.8, 0.7, L.belt, 4);
-    // Gola
-    v.cyl(cx, cy, 18, 19, 3.2, L.trim, 3);
-
-    // Braços com mangas largas
-    for (const side of [-1, 1]) {
-      const sh: [number, number, number] = [cx, cy + side * 5.4, 17];
-      let hand: [number, number, number];
-      if (pose === POSE_CAST) hand = [cx + 10, cy + side * 3.2, 15];
-      else hand = [cx + 2.2 - s * side * 2.4, cy + side * 6.6, 10.5];
-      const elbow: [number, number, number] = pose === POSE_CAST ? [cx + 5, cy + side * 5.5, 16] : [(sh[0] + hand[0]) / 2 - 0.8, cy + side * 6.4, 13.5];
-      v.line3(sh[0], sh[1], sh[2], elbow[0], elbow[1], elbow[2], 2, 2, L.robe, 5);
-      v.line3(elbow[0], elbow[1], elbow[2], hand[0] - (pose === POSE_CAST ? 1.5 : 0.4), hand[1], hand[2] + 0.6, 2, 2.5, L.robe, 5);
-      if (pose === POSE_CAST) v.ellipsoid(hand[0], hand[1], hand[2], 1.9, 1.9, 1.9, (x, y, z) => (z > hand[2] ? 0xffffff : L.glow), EMIT);
-      else v.ellipsoid(hand[0], hand[1], hand[2] - 0.6, 1.5, 1.5, 1.5, skin, 6);
-      if (el === 'earth') v.cyl(hand[0] - 1.2, hand[1], hand[2], hand[2] + 1.6, 2.4, 0x5a3a24, 10);
-    }
-
-    // Cabeça grande, mais alta que funda: na vista de cima o rosto precisa aparecer.
-    const hx = cx + 0.6, hz = 27.4;
-    v.cyl(cx, cy, 19, 21, 1.9, skin, 6);
-    const fringe = (y: number) => hz + 3.4 + (Math.round(y) % 3 === 0 ? 0.9 : 0);
-    v.ellipsoid(hx - 0.7, cy, hz + 0.6, 5.9, 7.0, 8.0, (x, y, z) => (x - hx > -0.2 && z < fringe(y) ? undefined : hair), 8);
-    v.ellipsoid(hx, cy, hz, 5.2, 6.3, 7.4, skin, 6);
-    // Rosto: olhos grandes com brilho, boca e bochechas
-    const front = (y: number, z: number) => { for (let x = 27; x >= 0; x--) if ((v.mat(x, y, z) & 0x7f) === 6) return x; return -1; };
-    for (const [ya, yb] of [[9, 10], [17, 18]]) {
-      for (const y of [ya, yb]) for (let z = 23; z <= 26; z++) {
-        const fx = front(y, z);
-        if (fx < 0) continue;
-        const inner = y === 10 || y === 17;
-        const c = z === 26 && inner ? 0xffffff : z === 23 ? 0x4a3a66 : 0x1b1426;
-        v.set(fx, y, z, c, 0);
-        v.set(fx - 1, y, z, c, 0);
-      }
-    }
-    for (const y of [13, 14]) { const fx = front(y, 21); if (fx >= 0) v.set(fx, y, 21, mix(skin, 0x6a2a2a, 0.5), 0); }
-    for (const y of [7, 8, 19, 20]) { const fx = front(y, 22); if (fx >= 0) v.set(fx, y, 22, mix(skin, 0xff6a7a, 0.35), 0); }
-
-    // Penteados (o chapéu da terra substitui o topo)
-    const top = hz + 8.4;
-    const hatted = el === 'earth' && look % 2 === 0;
-    if (!hatted) {
-      if (style === 0) { v.ellipsoid(hx - 1.8, cy, top + 1.2, 2.8, 2.8, 2.4, hair, 8); v.cyl(hx - 1.8, cy, top - 1, top - 1, 2.3, L.trim, 3); }
-      else if (style === 1) { v.line3(hx - 5.5, cy, hz + 4, hx - 10, cy, hz - 6, 2.5, 1.4, hair, 8); v.cyl(hx - 6.2, cy, hz + 2, hz + 3, 1.8, L.trim, 3); }
-      else if (style === 2) for (let k = 0; k < 5; k++) { const a = k * 1.3; v.line3(hx - 1, cy, top - 2, hx - 1 + Math.cos(a) * 5.5, cy + Math.sin(a) * 5.5, top + 0.5 + (k % 2), 1.7, 0.7, hair, 8); }
-      else v.box(hx - 8, cy - 6, 17, hx - 5, cy + 6, hz + 2, (x, y, z) => (Math.abs(y - cy) > 5.8 - (hz - z) * 0.04 ? undefined : hair), 8);
-    }
-    const band = (col: number, mat: number) => v.ellipsoid(hx - 0.7, cy, hz + 0.6, 6.1, 7.2, 8.2, (x, y, z) => (z === Math.round(hz + 3.5) || z === Math.round(hz + 4.5) ? col : undefined), mat);
-
-    // Marcas de cada elemento (desenhos originais)
-    if (el === 'fire') {
-      for (const side of [-1, 1]) v.ellipsoid(cx - 0.4, cy + side * 5.6, 18.5, 3.4, 2.8, 1.9, (x, y, z) => (z <= 17 ? L.trim : 0x7a1e18), 11);
-    } else if (el === 'water') {
-      v.cyl(cx - 0.3, cy, 18, 20, 4.4, 0x9fd8ff, 11);
-      v.line3(cx - 3.5, cy + 3, 19, cx - 10 - s, cy + 5, 13, 1.7, 1, 0x9fd8ff, 11);
-    } else if (el === 'earth') {
-      if (hatted) {
-        const z0 = Math.round(hz + 5);
-        v.cyl(hx - 0.5, cy, z0, z0 + 7, (z) => 11.5 - (z - z0) * 1.5, (x, y, z) => (z === z0 ? 0x9a7a3a : (Math.round(Math.atan2(y - cy, x - hx) * 4) % 2 === 0 ? 0xd9b26a : 0xc9a05a)), 12);
-      } else band(L.trim, 12);
-    } else {
-      for (const side of [-1, 1]) v.line3(cx - 2, cy + side * 4.5, 18, cx - 9 - Math.abs(s) * 1.5, cy + side * 6.5, 6, 1.6, 2.4, 0x7fd0e0, 11);
-      band(L.trim, 12);
-    }
-    return bake(v, { seed: 120 + look, outline: 2, buckets: 8, hl: 0.5, sh: -0.12, jitter: 0 });
-  });
-}
+// Personagens: ver character.ts.
+export { ELEMENT_LOOK, playerModel, POSE_CAST, POSE_IDLE, POSE_WALK_A, POSE_WALK_B, type ElementLook } from './character';
 
 export { shade };
