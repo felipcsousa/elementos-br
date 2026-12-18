@@ -3,7 +3,7 @@ import { AudioEngine } from './audio/audio';
 import { InputState } from './input';
 import { Renderer } from './render/renderer';
 import { ABILITIES, ELEMENT_COLOR, ELEMENT_NAME, KIT } from './sim/abilities';
-import { DT } from './sim/config';
+import { DT, FLOOR_H } from './sim/config';
 import { ELEMENTS, type Element, type PlayerInput } from './sim/types';
 import { World } from './sim/world';
 import { glyph, icon } from './ui/glyphs';
@@ -12,11 +12,19 @@ import { Hud } from './ui/hud';
 const $ = (id: string) => document.getElementById(id)!;
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
 
+/** Estilo de jogo e momento forte de cada elemento. */
 const ROLE: Record<Element, string> = {
-  fire: 'Dano alto e pressão. Queima cobertura.',
-  water: 'Controle, empurrão e cura.',
-  earth: 'Defesa, muralhas e visão do alto.',
-  air: 'Mobilidade, alcance e contra-ataque.',
+  fire: 'O agressor: entra, queima e força a luta. Forte no começo e no meio.',
+  water: 'O fôlego: empurra, puxa, cura e vence a luta longa.',
+  earth: 'A fortaleza: segura posição e endurece a cada maestria. Cresce no fim.',
+  air: 'O andarilho: fere de longe, some e volta inteiro. Escolhe as lutas.',
+};
+/** O traço: a vantagem que só aquele elemento tem. */
+const TRAIT: Record<Element, string> = {
+  fire: 'Começa com mais chi. A queimadura acumula a cada Bola de Fogo, e cada abate devolve vida e chi.',
+  water: 'Recupera vida sobre água e poças, inclusive as que deixa. Não fica molhada.',
+  earth: 'Pele de pedra: leva menos dano e menos empurrão, e mais ainda a cada nível de maestria.',
+  air: 'A Lâmina de Vento fere mais de longe. Fora de combate, corre mais e recupera vida.',
 };
 
 /**
@@ -89,8 +97,8 @@ async function boot() {
     const scroll = `<em>${icon('scroll', 11)}pergaminho</em>`;
     const d = $('detail');
     d.style.setProperty('--c', c);
-    d.innerHTML = `<header><div class="crest">${glyph(chosen, c, 46)}</div><div><h2>${ELEMENT_NAME[chosen]}</h2><p>${ROLE[chosen]}</p></div></header>
-      <ol class="moves">${move(k.basic, 'LMB')}${k.techs.map((t, i) => move(t, 'RMB', i === 0 ? '' : scroll)).join('')}${move(k.dash, 'Espaço')}${move(k.ult, 'R', `<em>${icon('lock', 11)}maestria 3</em>`)}</ol>`;
+    d.innerHTML = `<header><div class="crest">${glyph(chosen, c, 46)}</div><div><h2>${ELEMENT_NAME[chosen]}</h2><p>${ROLE[chosen]}</p><p class="trait"><b>Traço</b> ${TRAIT[chosen]}</p></div></header>
+      <ol class="moves">${move(k.basic, 'LMB')}${k.techs.map((t, i) => move(t, ['RMB', 'Q', 'E'][i], i === 0 ? '' : scroll)).join('')}${move(k.dash, 'Espaço')}${move(k.ult, 'R', `<em>${icon('lock', 11)}maestria 3</em>`)}</ol>`;
     // Reinicia a animação de entrada do painel a cada troca.
     d.classList.remove('swap'); void d.offsetWidth; d.classList.add('swap');
   };
@@ -149,11 +157,13 @@ async function boot() {
     // Debug: ?warp=N avança N segundos de simulação antes de começar.
     const warp = Number(qs.get('warp')) || 0;
     for (let i = 0; i < warp / DT && !world.over; i++) { world.step(new Map()); world.events.length = 0; }
-    // Debug: ?tp=x,y começa com o jogador nesse ponto do mapa (para revisar um lugar).
+    // Debug: ?tp=x,y[,andar] começa com o jogador nesse ponto do mapa (para revisar um lugar).
     const tp = (qs.get('tp') || '').split(',').map(Number);
-    if (tp.length === 2 && tp.every(Number.isFinite)) {
+    if (tp.length >= 2 && tp.every(Number.isFinite)) {
       const lim = (v: number) => Math.max(2.5, Math.min(world.map.size - 2.5, v));
       world.human.x = lim(tp[0]); world.human.y = lim(tp[1]);
+      // Terceiro valor: o andar (0, 1 ou 2).
+      world.human.z = Math.max(0, world.map.surfaceZ(world.human.x, world.human.y, (tp[2] || 0) * FLOOR_H));
     }
     for (const p of world.players) { p.px = p.x; p.py = p.y; }
     const renderer = new Renderer(app, world);
@@ -253,7 +263,7 @@ async function boot() {
       g.acc -= DT;
     }
     for (const e of w.events) if (e.type === 'kill' && e.victim === w.humanId) g.killedBy = e.killer;
-    const listener = { world: w, viewerId: g.renderer.viewerId, angle: g.renderer.cam.angle, visible: (x: number, y: number) => g.renderer.isTileVisible(x, y), attract: g.attract };
+    const listener = { world: w, viewerId: g.renderer.viewerId, angle: g.renderer.cam.angle, attract: g.attract };
     audio.handleEvents(w.events, listener);
     // Com a demonstração parada (movimento reduzido), o mundo não anda: nada de passos nem bichos.
     if (!(g.attract && reducedMotion)) audio.update(dt, listener);

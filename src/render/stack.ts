@@ -54,7 +54,7 @@ export class Stack {
   private extraZ: number[] = [];
   private extraK: number[] = [];
 
-  /** Fatia extra por cima (ex.: topo pintado do morro), na altura z em voxels. Não recebe setTint. */
+  /** Fatia extra por cima (sprite pintado à parte), na altura z em voxels. Não recebe setTint. */
   addSlice(tex: Texture, z: number, scaleMul = 1, ax = 0.5, ay = 0.5) {
     const s = new Sprite(tex);
     s.anchor.set(ax, ay);
@@ -91,6 +91,27 @@ export class Stack {
     this.dirty = true;
   }
 
+  /**
+   * Corte: desenha o modelo só até esta altura (voxels) e fecha com uma tampa escura (a fatia do topo, descida).
+   * Usado nas paredes que ficariam na frente de quem está dentro de uma construção. -1 = inteiro.
+   */
+  private cutZ = -1;
+  setCut(z: number) {
+    if (z === this.cutZ) return;
+    this.cutZ = z;
+    const zc = z * this.model.res, last = this.color.length - 1;
+    for (let i = 0; i < this.color.length; i++) this.color[i].visible = z < 0 || this.colorZ[i] < zc || i === last;
+    for (let k = 0; k < this.outl.length; k++) this.outl[k].visible = z < 0 || this.outlZ[k] < zc;
+    this.applyTint();
+    this.dirty = true;
+  }
+  private applyTint() {
+    const t = this.tint < 0 ? 0xffffff : this.tint, last = this.color.length - 1;
+    if (last < 0) return;
+    // Tampa do corte: a mesma tinta, escurecida.
+    this.color[last].tint = this.cutZ < 0 ? t : ((((t >> 16) & 255) * 0.5) << 16) | ((((t >> 8) & 255) * 0.47) << 8) | (((t & 255) * 0.56) | 0);
+  }
+
   /** Tinta (névoa) só no modelo voxel; fatias extras ficam de fora. */
   private tint = -1;
   setTint(t: number) {
@@ -98,6 +119,7 @@ export class Stack {
     this.tint = t;
     for (const s of this.color) s.tint = t;
     for (const s of this.outl) s.tint = t;
+    if (this.cutZ >= 0) this.applyTint();
   }
 
   place(sx: number, sy: number, camAngle: number, zoom: number, elevVox: number, time = 0) {
@@ -143,8 +165,9 @@ export class Stack {
     const sc = zoom / (m.K * m.res);
     // Inclinação: cada fatia desliza na tela conforme a altura. O root já achata o Y, então divide por gy.
     const lx = this.leanX * zoom, ly = (this.leanY * zoom) / VIEW.gy, st = this.stretch;
+    const capAt = this.cutZ >= 0 ? this.color.length - 1 : -1;
     for (let i = 0; i < this.color.length; i++) {
-      const s = this.color[i], zu = this.colorZ[i] * rs;
+      const s = this.color[i], zu = i === capAt ? Math.min(this.cutZ, this.colorZ[i] * rs) : this.colorZ[i] * rs;
       s.rotation = r;
       s.scale.set(sc);
       s.y = -(zu * st + elevVox) * kz + ly * zu;

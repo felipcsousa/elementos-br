@@ -83,7 +83,7 @@ export interface BakeOpts {
   seed?: number;
   /** Raio do contorno em voxels (0 = sem contorno). */
   outline?: number;
-  /** false = cor base sem luz direcional (usado nos morros). */
+  /** false = cor base sem luz direcional (usado nos pisos de andar). */
   light?: boolean;
   /** Número de direções de luz pré-assadas. */
   buckets?: number;

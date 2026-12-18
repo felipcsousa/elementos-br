@@ -1,7 +1,7 @@
 // Análise de balanceamento com bots: dano por fonte, vitórias por elemento, mortes por região.
 // Uso: npx tsx scripts/balance.ts [partidas]
 import { ABILITIES } from '../src/sim/abilities';
-import { G_SAND, G_STONE, G_WATER, type GameMap } from '../src/sim/map';
+import { G_SAND, G_STONE, G_WATER, VOID, type GameMap } from '../src/sim/map';
 import { World } from '../src/sim/world';
 import { ELEMENTS, type Player } from '../src/sim/types';
 
@@ -44,11 +44,11 @@ function region(m: GameMap, x: number, y: number): string {
   const tx = Math.floor(x), ty = Math.floor(y), i = m.idx(tx, ty);
   if (m.ground[i] === G_STONE) return 'ruína';
   if (m.ground[i] === G_WATER) return 'água';
-  if (m.gh[i]) return 'morro';
-  if (m.bush[i]) return 'arbusto';
+  if (m.floor[1][i] !== VOID) return 'construção';
+  if (m.bush[0][i]) return 'arbusto';
   let trees = 0;
   for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-    const o = m.inBounds(tx + dx, ty + dy) ? m.objAt[m.idx(tx + dx, ty + dy)] : -1;
+    const o = m.inBounds(tx + dx, ty + dy) ? m.objAt[0][m.idx(tx + dx, ty + dy)] : -1;
     if (o >= 0 && m.objects[o].kind === 'tree') trees++;
   }
   if (trees >= 5) return 'floresta';

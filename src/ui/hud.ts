@@ -1,6 +1,7 @@
-import { ABILITIES, ammoOf, ELEMENT_COLOR, ELEMENT_NAME, KIT } from '../sim/abilities';
-import { MASTERY_XP, MAX_CHI, MAX_HP, ZONE_PHASES } from '../sim/config';
-import { B_ASH, G_BURNT, G_DIRT, G_PLANK, G_ROCK, G_SAND, G_STONE, G_WATER } from '../sim/map';
+import { ABILITIES, ammoOf, ELEMENT_COLOR, ELEMENT_NAME, KIT, maxAmmo } from '../sim/abilities';
+import { CHI_SHRINE, FLOOR_H, MASTERY_XP, MAX_CHI, MAX_HP, NL, SECOND_ELEMENT, ZONE_PHASES } from '../sim/config';
+import { B_ASH, G_BURNT, G_COBBLE, G_DIRT, G_PLANK, G_ROCK, G_SAND, G_STONE, G_TATAMI, G_WATER, G_WOOD, HOME_BIOME } from '../sim/map';
+import { DX, DY } from '../sim/nav';
 import type { Element, GameEvent } from '../sim/types';
 import type { World } from '../sim/world';
 import type { Renderer } from '../render/renderer';
@@ -10,8 +11,17 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
 /** Cor do elemento clareada para texto sobre laca escura (terra pura fica apagada). */
 const ink = (el: Element) => `color-mix(in srgb, ${hex(ELEMENT_COLOR[el])} 78%, #fff)`;
+const TECH_KEYS = ['RMB', 'Q', 'E'];
+/** Reações entre elementos: o que lê quem causou e quem levou. */
+const COMBO: Record<string, [string, string]> = {
+  freeze: ['Congelado!', 'Você foi congelado'], mired: ['Enlameado!', 'Você foi enlameado'], scald: ['Vapor!', 'Vapor: dano extra'],
+  soak: ['Encharcado!', 'Você foi encharcado'], fanned: ['Chamas atiçadas!', 'Suas chamas foram atiçadas'],
+};
+
 /** Minimapa: grama de cada região e copa de cada árvore, para as regiões se lerem de relance. */
 const MINI_GRASS = [0x4c8038, 0x2c5c44, 0x6ea257, 0x8f8c50, 0x47663c, 0x5c5646];
+/** Cor de telhado no minimapa, por RC_*: barro, ardósia, palha, madeira, jade, carvão. */
+const MINI_ROOF = [0xb5562f, 0x52687c, 0xc2a55a, 0x6b4a32, 0x2f6b6b, 0x3c363a];
 const MINI_TREE = ['#1f5a40', '#17463a', '#e79ab3', '#3f7a34', '#7cb44a', '#2e2628'];
 const mixRgb = (a: number, b: number, t: number) =>
   (Math.round(((a >> 16) & 255) * (1 - t) + ((b >> 16) & 255) * t) << 16) | (Math.round(((a >> 8) & 255) * (1 - t) + ((b >> 8) & 255) * t) << 8) | Math.round((a & 255) * (1 - t) + (b & 255) * t);
@@ -63,7 +73,7 @@ export class Hud {
     this.hpGhost = world.players[renderer.viewerId].hp;
   }
 
-  /** Mapa base em 4 px por tile: terreno, borda dos morros, margem da água e objetos. */
+  /** Mapa base em 4 px por tile: terreno, construções (telhado, terraço, chapada), margem da água e objetos. */
   private buildMiniBase(): HTMLCanvasElement {
     const m = this.world.map, S = m.size, K = 4;
     const c = document.createElement('canvas');
@@ -71,39 +81,50 @@ export class Hud {
     const ctx = c.getContext('2d')!;
     const at = (x: number, y: number) => (m.inBounds(x, y) ? y * S + x : -1);
     const isWater = (x: number, y: number) => { const i = at(x, y); return i >= 0 && m.ground[i] === G_WATER; };
-    const isHill = (x: number, y: number) => { const i = at(x, y); return i >= 0 && m.gh[i] > 0; };
+    // Altura do que se vê de cima em cada tile: 0 no chão, 1 ou 2 num piso de cima, mais um com telhado.
+    const roofCol = new Int32Array(S * S).fill(-1);
+    for (const r of m.roofs) for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) if (!(x >= r.hx0 && x <= r.hx1 && y >= r.hy0 && y <= r.hy1)) roofCol[y * S + x] = MINI_ROOF[r.color] ?? 0x8a5a3a;
+    const topOf = (i: number) => { if (i < 0) return 0; return roofCol[i] >= 0 ? m.roof[i] + 1 : m.floorLevel(i, NL - 1); };
     for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-      const i = y * S + x, g = m.ground[i];
+      const i = y * S + x, h = topOf(i), g = h > 0 && roofCol[i] < 0 ? m.floor[Math.min(NL - 1, h)][i] : m.ground[i];
       // Variação leve por tile, para o terreno não ficar chapado.
       const n = 0.94 + (((x * 73856093) ^ (y * 19349663)) >>> 0) % 13 / 100;
       let col = MINI_GRASS[m.biome[i]] ?? 0x4c8038;
-      if (g === G_WATER) col = isWater(x - 1, y) && isWater(x + 1, y) && isWater(x, y - 1) && isWater(x, y + 1) ? 0x1d5686 : 0x2f86ad;
+      if (roofCol[i] >= 0) col = roofCol[i];
+      else if (g === G_WATER) col = isWater(x - 1, y) && isWater(x + 1, y) && isWater(x, y - 1) && isWater(x, y + 1) ? 0x1d5686 : 0x2f86ad;
       else if (g === G_SAND) col = 0xd6bb80;
       else if (g === G_DIRT) col = 0x94693f;
       else if (g === G_STONE) col = 0x8d867a;
+      else if (g === G_COBBLE) col = 0xa09886;
       else if (g === G_ROCK) col = m.biome[i] === B_ASH ? 0x4e4850 : 0x7b756c;
       else if (g === G_PLANK) col = 0xa87a44;
+      else if (g === G_WOOD) col = 0xa87e4c;
+      else if (g === G_TATAMI) col = 0xb4b07a;
       else if (g === G_BURNT) col = 0x4a3f3a;
-      if (m.gh[i]) col = mixRgb(col, 0xb8d870, 0.4);
+      if (h > 0 && roofCol[i] < 0) col = mixRgb(col, 0xf0e8d0, 0.12 + h * 0.08);
       ctx.fillStyle = rgb(col, n);
       ctx.fillRect(x * K, y * K, K, K);
-      if (m.gh[i]) {
-        // Morro: luz no alto à esquerda, sombra embaixo à direita.
-        ctx.fillStyle = 'rgba(210,235,150,0.55)';
-        if (!isHill(x, y - 1)) ctx.fillRect(x * K, y * K, K, 1);
-        if (!isHill(x - 1, y)) ctx.fillRect(x * K, y * K, 1, K);
-        ctx.fillStyle = 'rgba(20,34,24,0.7)';
-        if (!isHill(x, y + 1)) ctx.fillRect(x * K, y * K + K - 1, K, 1);
-        if (!isHill(x + 1, y)) ctx.fillRect(x * K + K - 1, y * K, 1, K);
+      if (h > 0) {
+        // Relevo: luz no alto à esquerda, sombra embaixo à direita, onde o vizinho é mais baixo.
+        ctx.fillStyle = 'rgba(255,244,210,0.5)';
+        if (topOf(at(x, y - 1)) < h) ctx.fillRect(x * K, y * K, K, 1);
+        if (topOf(at(x - 1, y)) < h) ctx.fillRect(x * K, y * K, 1, K);
+        ctx.fillStyle = 'rgba(16,12,30,0.75)';
+        if (topOf(at(x, y + 1)) < h) ctx.fillRect(x * K, y * K + K - 1, K, 1);
+        if (topOf(at(x + 1, y)) < h) ctx.fillRect(x * K + K - 1, y * K, 1, K);
       }
     }
+    // Escadas e rampas: por onde se sobe.
+    ctx.fillStyle = '#fff2c8';
+    for (const st of m.stairs) if (!m.covered(st.x, st.y, st.level)) for (let k = 0; k < st.len; k++) ctx.fillRect((st.x + DX[st.dir] * k) * K + 1, (st.y + DY[st.dir] * k) * K + 1, K - 2, K - 2);
     for (const o of m.objects) {
-      if (!o.alive) continue;
+      if (!o.alive || m.covered(o.tx, o.ty, o.level)) continue;
       const cx = o.tx * K + K / 2, cy = o.ty * K + K / 2;
-      if (o.kind === 'wall') { ctx.fillStyle = '#d8c9a6'; ctx.fillRect(o.tx * K, o.ty * K, K, K); ctx.fillStyle = '#2c6565'; ctx.fillRect(o.tx * K + 1, o.ty * K + 1, K - 2, K - 2); continue; }
-      if (o.kind === 'shrine' || o.kind === 'hill') continue;
+      if (o.kind === 'wall' || o.kind === 'window') { ctx.fillStyle = '#3a3038'; ctx.fillRect(o.tx * K, o.ty * K, K, K); continue; }
+      if (o.kind === 'parapet') { ctx.fillStyle = 'rgba(30,24,36,0.55)'; ctx.fillRect(o.tx * K + 1, o.ty * K + 1, K - 2, K - 2); continue; }
+      if (o.kind === 'shrine' || o.kind === 'cliff' || o.kind === 'column') continue;
       if (o.kind === 'lantern') { ctx.fillStyle = '#ffc45a'; ctx.fillRect(cx - 1, cy - 1, 2, 2); continue; }
-      ctx.fillStyle = o.kind === 'tree' ? MINI_TREE[o.variant] ?? '#1f5a40' : o.kind === 'bush' ? (o.variant === 4 ? '#8a7a44' : '#3a7f45') : '#77726a';
+      ctx.fillStyle = o.kind === 'tree' ? MINI_TREE[o.variant] ?? '#1f5a40' : o.kind === 'bush' ? (o.variant === 4 ? '#8a7a44' : '#3a7f45') : o.kind === 'rock' || o.kind === 'bigrock' ? '#77726a' : '#8a6238';
       ctx.beginPath(); ctx.arc(cx, cy, o.kind === 'tree' || o.kind === 'bigrock' ? 2.1 : 1.5, 0, Math.PI * 2); ctx.fill();
     }
     // Um véu da cor da névoa aproxima o mapa do tom da interface.
@@ -134,10 +155,13 @@ export class Hud {
       } else if (e.type === 'hit' && e.target === me) this.hurt = Math.min(1, this.hurt + 0.25 + e.amount / 40);
       else if (e.type === 'pickup' && e.who === me) this.toast(e.label);
       else if (e.type === 'levelUp' && e.who === me) this.toast(e.level === 3 ? 'Maestria 3: golpe supremo liberado [R]' : `Maestria ${e.level}`, 'gold');
-      else if (e.type === 'shrine' && e.who === me) this.toast('Santuário: +maestria, chi cheio', 'cyan');
+      else if (e.type === 'shrine' && e.who === me) this.toast(`Santuário: +maestria, +${CHI_SHRINE} chi, +20 vida`, 'cyan');
       else if (e.type === 'zone') {
         const z = w.zone;
-        this.center(z.shrinking ? `A zona está fechando! Cataclismo de ${ELEMENT_NAME[z.element]}` : `Nova zona marcada. Cataclismo de ${ELEMENT_NAME[e.element]}`, z.shrinking ? z.element : e.element);
+        this.center(z.shrinking ? `A zona está fechando! Cataclismo de ${ELEMENT_NAME[z.element]}` : `Nova zona marcada, rumo a ${z.destName}. Cataclismo de ${ELEMENT_NAME[e.element]}`, z.shrinking ? z.element : e.element);
+      } else if (e.type === 'combo' && COMBO[e.kind] && (e.source === me || e.target === me)) {
+        // Reações entre elementos: quem causou vê o nome; quem levou é avisado.
+        this.toast(e.source === me ? COMBO[e.kind][0] : COMBO[e.kind][1], e.source === me ? 'gold' : '');
       }
     }
   }
@@ -210,7 +234,8 @@ export class Hud {
     const timer = z.done ? 'Zona final' : `${z.shrinking ? 'Fechando' : 'Fecha em'} <b>${fmtTime(z.timer)}</b>`;
     putHtml($('zoneinfo'), `<div class="zt${z.shrinking && !z.done ? ' closing' : ''}">${timer}</div>` +
       `<div class="zc">${glyph(z.element, zc, 15)}<span>Cataclismo: <b style="color:${ink(z.element)}">${ELEMENT_NAME[z.element]}</b></span></div>` +
-      `<div class="zp">${w.map.placeName(p.x, p.y)}</div>`, this.cache.zone);
+      `<div class="zp">${w.map.placeName(p.x, p.y)}${Math.round(p.z / FLOOR_H) > 0 ? ` · ${Math.round(p.z / FLOOR_H)}º andar` : ''}${w.map.biomeAt(p.x, p.y) === HOME_BIOME[p.active] ? '<i title="Na região do seu elemento o básico rende mais chi">terreno favorável</i>' : ''}</div>` +
+      (z.destName && !z.done ? `<div class="zd">Zona final: ${z.destName}</div>` : ''), this.cache.zone);
     const prog = $('zoneprog');
     const frac = z.done ? 0 : Math.max(0, Math.min(1, z.timer / (z.shrinking ? ph.shrink : ph.wait)));
     const closing = z.shrinking && !z.done;
@@ -239,7 +264,7 @@ export class Hud {
     const c = hex(ELEMENT_COLOR[p.active]);
     const html = `<div class="medal" style="--c:${c}">${glyph(p.active, c, 40)}</div>` +
       `<div class="medal-name" style="color:${ink(p.active)}">${ELEMENT_NAME[p.active]}</div>` +
-      (second
+      (!SECOND_ELEMENT ? '' : second
         ? `<div class="medal second" style="--c:${hex(ELEMENT_COLOR[second])}" title="${ELEMENT_NAME[second]}">${glyph(second, hex(ELEMENT_COLOR[second]), 22)}</div><kbd class="swapkey">X</kbd>`
         : `<div class="medal second empty" title="Sem 2º elemento: procure um pergaminho de elemento">${icon('scroll', 16)}</div>`);
     putHtml($('elements'), html, this.cache.elements);
@@ -249,8 +274,7 @@ export class Hud {
     const p = this.world.players[this.renderer.viewerId];
     const kit = KIT[p.active];
     const known = p.techs[p.active];
-    const sel = known[p.sel[p.active]];
-    const key = `${p.id}|${p.active}|${known.join(',')}|${sel}|${p.level}`;
+    const key = `${p.id}|${p.active}|${known.join(',')}|${p.level}`;
     const box = $('slots');
     if (key !== this.slotKey) {
       this.slotKey = key;
@@ -258,25 +282,22 @@ export class Hud {
       const slot = (id: string, k: string, extra = '') => {
         const d = ABILITIES[id];
         // Básico: cargas em vez de custo, e o chi que um acerto devolve.
-        const cost = d.charges ? `<span class="cost gain" title="Chi ganho ao acertar">+${d.gain}</span>` : `<span class="cost" title="Custo em chi">${icon('chi', 9)}${d.chi}</span>`;
-        const foot = d.charges ? `<div class="pips">${'<i></i>'.repeat(d.charges)}</div>`
+        const cost = d.charges ? `<span class="cost gain" title="Chi ganho ao acertar">+${d.gain}</span>` : d.chi ? `<span class="cost" title="Custo em chi">${icon('chi', 9)}${d.chi}</span>` : '';
+        const foot = d.charges ? `<div class="pips">${'<i></i>'.repeat(maxAmmo(p, id))}</div>`
           : extra === 'locked' ? `<div class="lockline">${icon('lock', 10)}Maestria 3</div>` : '';
         return `<div class="slot ${extra}" data-id="${id}" title="${d.desc}"><div class="mark">${glyph(p.active, col, 54)}</div><div class="cd"></div>` +
           `<div class="top"><kbd>${k}</kbd>${cost}</div><div class="n">${d.name}</div>${foot}<div class="cdnum"></div></div>`;
       };
-      const techs = kit.techs.map((t) => {
-        const idx = known.indexOf(t);
-        return idx >= 0
-          ? `<li class="${t === sel ? 'sel' : ''}"><kbd>${idx + 1}</kbd><span>${ABILITIES[t].name}</span></li>`
-          : `<li class="locked">${icon('scroll', 11)}<span>pergaminho</span></li>`;
-      }).join('');
+      // Uma tecla por técnica. A que ainda não veio de pergaminho aparece vazia, já no lugar dela.
+      const techs = kit.techs.map((t, i) => (known.includes(t)
+        ? slot(t, TECH_KEYS[i])
+        : `<div class="slot empty" title="${ABILITIES[t].name}: pegue um pergaminho para aprender"><div class="top"><kbd>${TECH_KEYS[i]}</kbd></div><div class="n">${icon('scroll', 13)}pergaminho</div></div>`)).join('');
       box.innerHTML =
-        slot(kit.basic, 'LMB') +
-        `<div class="slot-wrap"><ol class="techs">${techs}</ol>${slot(sel, 'RMB', 'tech-slot')}</div>` +
+        slot(kit.basic, 'LMB') + techs +
         slot(kit.dash, 'Espaço') +
         slot(kit.ult, 'R', p.level < 3 ? 'locked' : 'ult');
       box.style.setProperty('--c', col);
-      this.slotEls = Array.from(box.querySelectorAll<HTMLElement>('.slot')).map((el) => ({
+      this.slotEls = Array.from(box.querySelectorAll<HTMLElement>('.slot[data-id]')).map((el) => ({
         el, id: el.dataset.id!, f: -1, n: '', ammo: -1, nochi: false,
         cd: el.querySelector<HTMLElement>('.cd')!, num: el.querySelector<HTMLElement>('.cdnum')!,
         pips: Array.from(el.querySelectorAll<HTMLElement>('.pips i')),

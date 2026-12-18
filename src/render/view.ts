@@ -12,7 +12,6 @@
  * - `?rotmode=free|snap90|snap45|off`  rotação da câmera com Q/E.
  * - `?shake=K`  multiplica o tremor (0 desliga).
  * - `?xray=0|1` esmaece árvores e prédios que cobrem um jogador visível.
- * - `?aimplane=0|1` converte a mira no plano da altura do jogador.
  * - `?cam=classic` volta à vista antiga (45° sem giro, raio 12, rotação livre). `?cam=b|c|d` são variações de teste.
  */
 export interface ViewParams {
@@ -21,8 +20,6 @@ export interface ViewParams {
   shake: number; xray: boolean;
   /** Giro base em radianos, somado ao ângulo inicial. */
   yaw: number;
-  /** Mira no plano da altura do jogador. */
-  aimPlane: boolean;
   /** false só na vista antiga: tremor em pixels fixos e mira que ignora o tremor. */
   custom: boolean;
   /** Fator do chão no eixo Y da tela (1 = sem achatar). */
@@ -31,10 +28,10 @@ export interface ViewParams {
   hz: number;
 }
 
-const ISO = { pitch: '38', yaw: '45', frame: 'auto', look: '2.5', rotmode: 'snap90', xray: '1', aimplane: '1' };
+const ISO = { pitch: '38', yaw: '45', frame: 'auto', look: '2.5', rotmode: 'snap90', xray: '1' };
 const PRESETS: Record<string, Partial<Record<string, string>>> = {
   iso: ISO,
-  classic: { pitch: '45', yaw: '0', frame: '12', look: '0', rotmode: 'free', xray: '0', aimplane: '0' },
+  classic: { pitch: '45', yaw: '0', frame: '12', look: '0', rotmode: 'free', xray: '0' },
   // Variações de teste: sem giro (b), mais inclinada (c), mais de cima (d).
   b: { ...ISO, yaw: '0' },
   c: { ...ISO, pitch: '32', yaw: '0', frame: '10' },
@@ -61,7 +58,6 @@ function read(): ViewParams {
     shake: num('shake', 1),
     yaw: (num('yaw', 0) * Math.PI) / 180,
     xray: get('xray') === '1',
-    aimPlane: get('aimplane') === '1',
     custom: cam !== 'classic',
   };
 }

@@ -1,25 +1,30 @@
-import { AlphaFilter, CanvasSource, Container, Matrix, Graphics, Rectangle, Sprite, Text, Texture, type Application } from 'pixi.js';
+import { AlphaFilter, CanvasSource, Container, Matrix, Graphics, Sprite, Text, Texture, type Application } from 'pixi.js';
 import { ELEMENT_COLOR } from '../sim/abilities';
-import { VIEW_RADIUS } from '../sim/config';
+import { FLOOR_H, NL, SHOT_H, VIEW_RADIUS } from '../sim/config';
 import { VIEW } from './view';
 import { computeVisibility } from '../sim/los';
-import { B_ASH, B_FOREST, B_GROVE, B_HIGHLAND, B_MARSH, G_WATER, TREE_BAMBOO, TREE_CHERRY, TREE_DEAD, TREE_PINE } from '../sim/map';
-import type { Effect, Element, GameEvent, Pickup, Player, Projectile, WorldObject } from '../sim/types';
+import { B_ASH, B_FOREST, B_GROVE, B_HIGHLAND, B_MARSH, G_WATER } from '../sim/map';
+import type { Effect, Element, GameEvent, Pickup, Player, Projectile } from '../sim/types';
 import type { World } from '../sim/world';
 import { GroundPainter } from './ground';
-import {
-  bushModel, earthWallModel, herbModel, hillModel, lanternModel, pillarModel, playerModel, POSE_CAST, POSE_IDLE, POSE_WALK_A, POSE_WALK_B,
-  rockBallModel, rockModel, scrollModel, shrineModel, treeModel, wallModel, wallPostModel,
-} from './models';
+import { STOREY } from './build';
+import { earthWallModel, herbModel, pillarModel, playerModel, POSE_CAST, POSE_IDLE, POSE_WALK_A, POSE_WALK_B, rockBallModel, scrollModel } from './models';
 import { mix, PAL } from './palette';
 import { initTextures, Particles, project, TEX, type Cam } from './particles';
 import { PU, VPF, VPT } from './scale';
+import { Scenery } from './scenery';
 import { Stack } from './stack';
 import { bakeStats } from './voxel';
 
 const FOG_HIDDEN = 0.52;
 const FOG_FAR = 0.78;
 const FOG_RGB = [(PAL.fog >> 16) & 255, (PAL.fog >> 8) & 255, PAL.fog & 255];
+/** Tinta multiplicativa que equivale a cobrir a cor com névoa de força f (0 = limpo). */
+function fogColor(f: number): number {
+  if (f <= 0.002) return 0xffffff;
+  const ch = (c: number) => (255 * (1 - f * (1 - c / 255)) + 0.5) | 0;
+  return (ch(FOG_RGB[0]) << 16) | (ch(FOG_RGB[1]) << 8) | ch(FOG_RGB[2] * 2.2);
+}
 /** Personagens um pouco maiores que a escala do cenário, para leitura. */
 const PLAYER_SCALE = 1.25;
 const WALK_SEQ = [POSE_WALK_A, POSE_IDLE, POSE_WALK_B, POSE_IDLE];
@@ -30,12 +35,11 @@ interface PView {
   /** Rosto suavizado, inclinação atual (mundo, por unidade de altura) e direção do último golpe levado. */
   rot: number; leanX: number; leanY: number; hitX: number; hitY: number;
 }
-interface EView { kind: string; decal?: Sprite; stack?: Stack; puffs?: Sprite[]; rings?: Container[]; root?: Container; glow?: Sprite }
+interface EView { kind: string; decal?: Sprite; stack?: Stack; puffs?: Sprite[]; rings?: Container[]; root?: Container; glow?: Sprite; lift?: Container }
 interface ProjView { sprite?: Sprite; stack?: Stack; glow?: Sprite; core?: Sprite; pool?: Sprite }
 interface PickView { stack?: Stack; glow: Sprite; beam?: Sprite }
 interface Num { t: Text; x: number; y: number; z: number; life: number; s: number; vx: number }
 interface Wave { s: Sprite; life: number; max: number; r0: number; r1: number; a: number }
-
 export class Renderer {
   readonly root = new Container();
   private ground = new Container();
@@ -81,12 +85,8 @@ export class Renderer {
   private rotTarget = NaN;
   private rotPrev = 0;
   private shake = 0;
-  private objViews = new Map<number, Stack>();
-  private hillViews = new Map<number, Stack>();
-  private hillTiles: number[] = [];
-  private shrineLights = new Map<number, Sprite>();
-  private lanternLights = new Map<number, Sprite>();
-  private shrineById = new Map<number, World['map']['shrines'][number]>();
+  /** Objetos do mapa e peças de construção: o que aparece, o que abre e o que some. */
+  private scenery: Scenery;
   private playerViews = new Map<number, PView>();
   private effectViews = new Map<number, EView>();
   private projViews = new Map<number, ProjView>();
@@ -127,32 +127,17 @@ export class Renderer {
     this.tiltG.addChild(this.ground); this.tiltZ.addChild(this.zoneLayer);
     this.root.addChild(this.tiltG, this.objs, this.fx.layer, this.clouds, this.tiltZ, this.post, this.ui);
     app.stage.addChild(this.root);
-    for (let i = 0; i < S * S; i++) if (world.map.gh[i]) this.hillTiles.push(i);
-    // Poças de luz no chão em volta dos santuários
-    for (const sh of world.map.shrines) {
-      const l = new Sprite(TEX.glow);
-      l.anchor.set(0.5); l.tint = 0x7ff3ff; l.blendMode = 'add';
-      l.position.set(sh.x * VPT, sh.y * VPT);
-      l.scale.set((VPT * 4) / 64);
-      this.lights.addChild(l);
-      this.shrineLights.set(sh.id, l);
-      this.shrineById.set(sh.id, sh);
-    }
-    // Poça de luz quente em volta de cada lanterna.
-    for (const o of world.map.objects) {
-      if (o.kind !== 'lantern') continue;
-      const l = new Sprite(TEX.glow);
-      l.anchor.set(0.5); l.tint = 0xff9838; l.blendMode = 'add';
-      l.position.set((o.tx + 0.5) * VPT, (o.ty + 0.5) * VPT);
-      l.scale.set((VPT * 5.4) / 64);
-      this.lights.addChild(l);
-      this.lanternLights.set(o.id, l);
-    }
+    this.scenery = new Scenery({
+      world, cam: this.cam, fx: this.fx, objs: this.objs, lights: this.lights, vis: this.vis, fogCur: this.fogCur,
+      fogTint: (x, y, soft) => this.fogTint(x, y, soft), farTint: (dx, dy) => this.farTint(dx, dy),
+      sortKey: (sy, elev) => this.sortKey(sy, elev), xray: (v, sx, sy, elev, halfW) => this.xray(v, sx, sy, elev, halfW),
+    });
     const h = world.players[this.viewerId];
     this.cam.x = h.x; this.cam.y = h.y;
   }
 
   destroy() {
+    this.scenery.destroy();
     this.app.stage.removeChild(this.root);
     this.root.destroy({ children: true });
     this.painter.destroy();
@@ -205,6 +190,7 @@ export class Renderer {
     for (let k = 0; k < 3; k++) {
       const x = c.x + (Math.random() - 0.5) * 22, y = c.y + (Math.random() - 0.5) * 22;
       if (!this.isTileVisible(x, y)) continue;
+      if (m.bld[m.idx(Math.floor(x), Math.floor(y))]) continue; // nada de vaga-lume atravessando telhado
       const water = m.ground[m.idx(Math.floor(x), Math.floor(y))] === G_WATER;
       const b = m.biomeAt(x, y);
       if (water) {
@@ -252,7 +238,7 @@ export class Renderer {
     const eh = w.eyeHeight(viewer);
     const hasLosFx = w.effects.some((e) => !e.dead && (e.kind === 'wall' || e.kind === 'pillar' || e.kind === 'steam' || e.kind === 'dust'));
     if (hasLosFx || this.fogDirtyDyn || Math.abs(viewer.x - this.fogLastVx) > 0.04 || Math.abs(viewer.y - this.fogLastVy) > 0.04 || eh !== this.fogLastEh) {
-      computeVisibility(m, viewer.x, viewer.y, eh, VIEW_RADIUS, this.vis);
+      computeVisibility(m, viewer.x, viewer.y, eh, VIEW_RADIUS, this.vis, viewer.z);
       this.fogLastVx = viewer.x; this.fogLastVy = viewer.y; this.fogLastEh = eh;
       this.fogDirtyDyn = hasLosFx;
     }
@@ -289,15 +275,25 @@ export class Renderer {
     }
   }
 
-  /** Tinta multiplicativa equivalente à camada de névoa sobre o chão. */
-  private fogTint(x: number, y: number): number {
-    const m = this.world.map;
+  /**
+   * Tinta multiplicativa equivalente à camada de névoa sobre o chão. Com `soft`, tira a média com os vizinhos:
+   * as peças de piso de um andar de cima recebem a tinta por tile, e sem isso a névoa sairia em quadrados.
+   */
+  private fogTint(x: number, y: number, soft = false): number {
+    const m = this.world.map, S = m.size;
     const tx = x | 0, ty = y | 0;
-    if (tx < 0 || ty < 0 || tx >= m.size || ty >= m.size) return 0x303048;
-    const f = this.fogCur[ty * m.size + tx];
-    if (f <= 0.002) return 0xffffff;
-    const ch = (c: number) => (255 * (1 - f * (1 - c / 255)) + 0.5) | 0;
-    return (ch(FOG_RGB[0]) << 16) | (ch(FOG_RGB[1]) << 8) | ch(FOG_RGB[2] * 2.2);
+    if (tx < 0 || ty < 0 || tx >= S || ty >= S) return 0x303048;
+    let f = this.fogCur[ty * S + tx];
+    if (soft && tx > 0 && ty > 0 && tx < S - 1 && ty < S - 1) {
+      const c = this.fogCur, i = ty * S + tx;
+      f = (f * 4 + (c[i - 1] + c[i + 1] + c[i - S] + c[i + S]) * 2 + c[i - S - 1] + c[i - S + 1] + c[i + S - 1] + c[i + S + 1]) / 16;
+    }
+    return fogColor(f);
+  }
+
+  /** Tinta de névoa só pela distância (telhados e pisos vistos de fora: estão à vista, mesmo com a casa fechada). */
+  private farTint(dx: number, dy: number): number {
+    return fogColor(Math.max(0, Math.min(1, (Math.hypot(dx, dy) - (VIEW_RADIUS - 2)) / 2)) * FOG_FAR);
   }
 
   isTileVisible(x: number, y: number) {
@@ -325,14 +321,17 @@ export class Renderer {
     c.angle = Math.abs(d) < 0.002 ? this.rotTarget : c.angle + d * Math.min(1, dt * 12);
   }
   private rotHold = 0;
+  /** A câmera sobe junto com quem ela segue (escada, andar de cima): deslocamento da cena na tela, em px. */
+  private lift = 0;
+  private liftVox = 0;
   private mtx = new Matrix();
   private yawDone = false;
 
-  /** Tela → mundo no plano de altura `elevVox` (voxels; 0 = chão base). Mirar no plano do jogador evita erro em morros. */
+  /** Tela → mundo no plano de altura `elevVox` (voxels; 0 = chão base). Ver `pickAim`. */
   screenToWorld(sx: number, sy: number, elevVox = 0): { x: number; y: number } {
     const c = this.cam;
     const ox = VIEW.custom ? c.sx : 0, oy = VIEW.custom ? c.sy : 0; // o padrão ignora o tremor na mira
-    const dx = (sx - c.W / 2 - ox) / c.ppt, dy = (sy - c.H / 2 - oy + elevVox * c.zoom * c.hz) / (c.ppt * c.gy);
+    const dx = (sx - c.W / 2 - ox) / c.ppt, dy = (sy - c.H / 2 - oy - this.lift + elevVox * c.zoom * c.hz) / (c.ppt * c.gy);
     return { x: c.x + dx * c.cos + dy * c.sin, y: c.y - dx * c.sin + dy * c.cos };
   }
 
@@ -343,8 +342,20 @@ export class Renderer {
     return { x: dx * c.cos + dy * c.sin, y: -dx * c.sin + dy * c.cos };
   }
 
-  /** Altura em voxels do plano de mira do jogador (chão sob ele + salto/pilar). */
-  aimPlaneVox(p: Player) { return VIEW.aimPlane ? (this.world.map.heightAt(p.x, p.y) + p.elev) * VPF : 0; }
+  /**
+   * Ponto do mundo sob o cursor, com a altura do piso: procura de cima para baixo o primeiro piso à mostra
+   * naquele ponto da tela. Mirar numa sacada, do chão, manda o tiro para lá em cima; do alto, mirar no chão manda para baixo.
+   */
+  pickAim(sx: number, sy: number): { x: number; y: number; z: number } {
+    const m = this.world.map;
+    for (let L = NL - 1; L > 0; L--) {
+      const p = this.screenToWorld(sx, sy, L * STOREY), tx = Math.floor(p.x), ty = Math.floor(p.y);
+      if (!m.inBounds(tx, ty)) continue;
+      if (this.scenery.floorShown(tx, ty, L)) return { x: p.x, y: p.y, z: L * FLOOR_H };
+    }
+    const p = this.screenToWorld(sx, sy, 0);
+    return { x: p.x, y: p.y, z: 0 };
+  }
   get now() { return this.time; }
 
   addShake(v: number) { this.shake = Math.min(12, this.shake + v * VIEW.shake); }
@@ -389,9 +400,11 @@ export class Renderer {
     this.shake *= Math.max(0, 1 - dt * 8);
     // Tremor proporcional ao tamanho do tile (36 px/tile = referência de 1440x900).
     const sk = VIEW.custom ? this.shake * (c.ppt / 36) : this.shake;
-    c.sx = (Math.random() - 0.5) * sk + c.W * this.centerBias; c.sy = (Math.random() - 0.5) * sk;
-
     const viewer = w.players[this.viewerId];
+    this.liftVox += (viewer.z * VPF - this.liftVox) * Math.min(1, dt * 8);
+    this.lift = this.liftVox * c.zoom * c.hz;
+    c.sx = (Math.random() - 0.5) * sk + c.W * this.centerBias; c.sy = (Math.random() - 0.5) * sk + this.lift;
+
     const vx = viewer.px + (viewer.x - viewer.px) * alpha, vy = viewer.py + (viewer.y - viewer.py) * alpha;
     if (VIEW.look > 0) {
       // Alvo do look-ahead: a mira do mouse (se veio do input neste instante) ou a direção em que o jogador olha.
@@ -421,7 +434,8 @@ export class Renderer {
     this.flushDirtyGround(dt);
     this.updateFog(viewer, dt);
     this.updateAmbient(dt);
-    this.updateObjects();
+    if (VIEW.xray) this.collectXray();
+    this.scenery.update(viewer, dt, this.time);
     this.updatePlayers(alpha, dt);
     this.updateEffects(dt);
     this.updateProjectiles(alpha);
@@ -434,7 +448,9 @@ export class Renderer {
 
   private camSortBase = 0;
   private sortKey(sy: number, elevVox: number) {
-    return Math.round((sy - this.camSortBase + elevVox * this.cam.zoom * 2 * this.cam.gy) * 8) / 8;
+    // Um andar de altura vale um tile de profundidade: o piso de cima entra depois do que está embaixo dele no
+    // mesmo tile, mas antes do que está no tile da frente (a árvore diante da sacada continua na frente).
+    return Math.round((sy - this.camSortBase + elevVox * this.cam.zoom * (VPT / STOREY) * this.cam.gy) * 8) / 8;
   }
 
   private onScreen(x: number, y: number, up: number) {
@@ -444,105 +460,14 @@ export class Renderer {
   }
 
   private xrayList: { x: number; z: number; chest: number }[] = [];
-
-  private updateObjects() {
-    const w = this.world, m = w.map, c = this.cam;
-    if (VIEW.xray) {
-      this.xrayList.length = 0;
-      const u = c.zoom * c.hz;
-      for (const pv of this.playerViews.values()) {
-        const r = pv.stack.root;
-        if (!r.visible || pv.alpha < 0.3) continue;
-        this.xrayList.push({ x: r.x, z: r.zIndex, chest: r.y - (pv.elevS + 18 * PLAYER_SCALE) * u });
-      }
-    }
-    const mg = 90 + c.ppt, wMax = c.W + mg, hMax = c.H + 110 * c.zoom * PU;
-    const handle = (views: Map<number, Stack>, key: number, tx: number, ty: number, make: () => Stack, elev: number, bias: number, alive: boolean) => {
-      project(c, tx + 0.5, ty + 0.5, this.tmp);
-      const sx = this.tmp.x, sy = this.tmp.y;
-      const vis = alive && sx > -mg && sx < wMax && sy > -mg && sy < hMax;
-      let v = views.get(key);
-      if (!vis) {
-        if (v) {
-          if (v.root.parent) this.objs.removeChild(v.root);
-          if (!alive) { v.root.destroy({ children: true }); views.delete(key); this.xrayF.delete(v); }
-        }
-        return v;
-      }
-      if (!v) { v = make(); views.set(key, v); }
-      if (!v.root.parent) this.objs.addChild(v.root);
-      v.place(sx, sy, c.angle, c.zoom, elev, this.time);
-      v.root.zIndex = this.sortKey(sy, elev) + bias;
-      v.setTint(this.fogTint(tx + 0.5, ty + 0.5));
-      if (VIEW.xray && views === this.objViews) this.xray(v, sx, sy, elev, 0.75);
-      return v;
-    };
-    const hillBias = Math.round(-VPT * c.zoom * 0.5 * c.gy * 8) / 8;
-    for (const i of this.hillTiles) {
-      const tx = i % m.size, ty = (i / m.size) | 0;
-      handle(this.hillViews, i, tx, ty, () => {
-        const open = this.hillOpen(tx, ty);
-        const s = new Stack(hillModel(open), 0);
-        // Margem de 2 voxels nos lados que encostam em outro morro: topo e névoa cobrem a emenda.
-        // Como o topo é opaco e vem antes da névoa do mesmo tile, a névoa nunca soma em dobro.
-        const S = m.size, P = 2;
-        const l = open & 1 || tx === 0 ? 0 : P, r = open & 2 || tx === S - 1 ? 0 : P;
-        const t = open & 4 || ty === 0 ? 0 : P, b = open & 8 || ty === S - 1 ? 0 : P;
-        const ax = (l + VPT / 2) / (VPT + l + r), ay = (t + VPT / 2) / (VPT + t + b);
-        const top = this.painter.hillTop(tx, ty, l, r, t, b);
-        if (top) s.addSlice(top, VPF, 1, ax, ay);
-        // Névoa contínua sobre o topo: mesmo texel por tile da camada do chão, com filtro linear entre vizinhos.
-        const fog = new Texture({ source: this.fogSrc, frame: new Rectangle(tx - l / VPT, ty - t / VPT, 1 + (l + r) / VPT, 1 + (t + b) / VPT) });
-        s.addSlice(fog, VPF, VPT, ax, ay);
-        return s;
-      }, 0, hillBias, true);
-    }
-    for (const o of m.objects) {
-      const idx = o.ty * m.size + o.tx;
-      const elev = m.gh[idx] * VPF;
-      const v = handle(this.objViews, o.id, o.tx, o.ty, () => this.makeObj(o), elev, 0, o.alive);
-      // Cerejeira: pétalas caindo de vez em quando.
-      if (o.kind === 'tree' && o.variant === TREE_CHERRY && o.id % 2 === 0 && v?.root.parent && Math.random() < this.dt * 1.8 && this.vis[idx]) {
-        this.fx.emit({ x: o.tx + 0.5 + (Math.random() - 0.5) * 1.2, y: o.ty + 0.5 + (Math.random() - 0.5) * 1.2, z: (elev + 40) / PU, vx: 0.5 + Math.random() * 0.4, vy: 0.2, vz: -7, life: 3.2, size: 1.7, color: Math.random() < 0.5 ? 0xffc8de : 0xff9fc4 });
-      }
-      if (o.kind === 'lantern') {
-        // Chama: tremula um pouco, cada lanterna no seu tempo. O brilho apaga junto com a névoa.
-        const fl = 0.8 + Math.sin(this.time * 7 + o.id * 2.3) * 0.08 + Math.sin(this.time * 17 + o.id) * 0.05;
-        const pool = this.lanternLights.get(o.id);
-        if (pool) pool.alpha = 0.5 * fl;
-        if (v && v.root.parent) {
-          const glow = v.root.getChildByLabel('glow') as Sprite | null;
-          if (glow) {
-            glow.alpha = 0.85 * fl * (1 - this.fogCur[idx]);
-            glow.position.set(0, -(elev + 21) * c.zoom * c.hz / c.gy);
-            glow.scale.set((c.zoom * 34) / 64);
-          }
-        }
-      }
-      if (o.kind === 'shrine') {
-        const sh = this.shrineById.get(o.id);
-        const ready = sh ? sh.cooldown <= 0 : false;
-        const pulse = 0.55 + Math.sin(this.time * 3) * 0.2;
-        const pool = this.shrineLights.get(o.id);
-        if (pool) pool.alpha = ready ? 0.22 + Math.sin(this.time * 3) * 0.06 : 0.04;
-        if (v && v.root.parent) {
-          const glow = v.root.getChildByLabel('glow') as Sprite | null;
-          if (glow) {
-            // O brilho é aditivo e não recebe setTint: apaga junto com a névoa.
-            glow.alpha = (ready ? pulse : 0.1) * (1 - this.fogCur[idx]);
-            glow.position.set(0, -29 * c.zoom * c.hz / c.gy);
-            glow.scale.set((c.zoom * 44) / 64);
-          }
-          const beam = v.root.getChildByLabel('beam') as Sprite | null;
-          if (beam) {
-            // Coluna de luz enquanto o santuário está pronto: marco visível de longe.
-            const k = ready ? 0.3 + Math.sin(this.time * 2.2 + o.id) * 0.08 : 0;
-            beam.alpha += (k * (1 - this.fogCur[idx]) - beam.alpha) * Math.min(1, this.dt * 4);
-            beam.position.set(0, -30 * c.zoom * c.hz / c.gy);
-            beam.scale.set((c.zoom * 26) / 64, (c.zoom * 190 * c.hz) / c.gy / 256);
-          }
-        }
-      }
+  /** Onde está o peito de cada jogador visível na tela, para o raio-x do quadro seguinte. */
+  private collectXray() {
+    this.xrayList.length = 0;
+    const u = this.cam.zoom * this.cam.hz;
+    for (const pv of this.playerViews.values()) {
+      const r = pv.stack.root;
+      if (!r.visible || pv.alpha < 0.3) continue;
+      this.xrayList.push({ x: r.x, z: r.zIndex, chest: r.y - (pv.elevS + 18 * PLAYER_SCALE) * u });
     }
   }
 
@@ -569,67 +494,16 @@ export class Renderer {
     if (!f) { f = new AlphaFilter({ alpha: 1 }); this.xrayF.set(v, f); v.root.filters = [f]; }
     f.alpha = next;
   }
-  private xrayF = new Map<Stack, AlphaFilter>();
+  private xrayF = new WeakMap<Stack, AlphaFilter>();
   private dt = 0;
 
-  private hillOpen(tx: number, ty: number) {
-    const m = this.world.map;
-    const hill = (x: number, y: number) => m.inBounds(x, y) && m.gh[m.idx(x, y)] > 0;
-    return (hill(tx - 1, ty) ? 0 : 1) | (hill(tx + 1, ty) ? 0 : 2) | (hill(tx, ty - 1) ? 0 : 4) | (hill(tx, ty + 1) ? 0 : 8);
-  }
-
-  private isWall(tx: number, ty: number) {
-    const m = this.world.map;
-    if (!m.inBounds(tx, ty)) return false;
-    const id = m.objAt[m.idx(tx, ty)];
-    return id >= 0 && m.objects[id].kind === 'wall';
-  }
-
-  private makeObj(o: WorldObject): Stack {
-    switch (o.kind) {
-      case 'tree': {
-        const s = new Stack(treeModel(o.variant), o.rot);
-        s.sway = o.variant === TREE_PINE ? 1.2 : o.variant === TREE_BAMBOO ? 2.6 : o.variant === TREE_DEAD ? 0.4 : 1.8;
-        s.phase = o.tx * 0.7 + o.ty * 0.3;
-        return s;
-      }
-      case 'lantern': {
-        const s = new Stack(lanternModel(), 0);
-        const g = new Sprite(TEX.glow);
-        g.anchor.set(0.5); g.tint = 0xffa040; g.blendMode = 'add'; g.label = 'glow';
-        s.root.addChild(g);
-        return s;
-      }
-      case 'bush': { const s = new Stack(bushModel(o.variant), o.rot); s.sway = o.variant === 3 ? 1.5 : 0.6; s.phase = o.tx + o.ty; return s; }
-      case 'rock': return new Stack(rockModel(false, o.variant), o.rot);
-      case 'bigrock': return new Stack(rockModel(true, o.variant), o.rot);
-      case 'wall': {
-        // Orienta o trecho pelo vizinho: corre ao longo da linha do muro; cantos viram pilar.
-        const h = this.isWall(o.tx - 1, o.ty) || this.isWall(o.tx + 1, o.ty);
-        const vt = this.isWall(o.tx, o.ty - 1) || this.isWall(o.tx, o.ty + 1);
-        if (h === vt) return new Stack(wallPostModel(), 0);
-        return new Stack(wallModel(o.variant), h ? 0 : Math.PI / 2);
-      }
-      case 'shrine': {
-        const s = new Stack(shrineModel(), 0);
-        const g = new Sprite(TEX.glow);
-        g.anchor.set(0.5); g.tint = 0x7ff3ff; g.blendMode = 'add'; g.label = 'glow';
-        const beam = new Sprite(TEX.beam);
-        beam.anchor.set(0.5, 1); beam.tint = 0x9ff6ff; beam.blendMode = 'add'; beam.label = 'beam'; beam.alpha = 0;
-        s.root.addChild(beam, g);
-        return s;
-      }
-      default: return new Stack(hillModel(0), 0);
-    }
-  }
-
   private updatePlayers(alpha: number, dt: number) {
-    const w = this.world, c = this.cam, m = w.map;
+    const w = this.world, c = this.cam;
     const viewer = w.players[this.viewerId];
     const u = c.zoom * PU;
     for (const p of w.players) {
       let v = this.playerViews.get(p.id);
-      const visible = p.alive && (p.id === viewer.id || w.canSee(viewer, p));
+      const visible = p.alive && (p.id === viewer.id || (w.canSee(viewer, p) && !this.scenery.hiddenUnder(p.x, p.y, p.z)));
       if (!v) {
         if (!visible) continue;
         v = this.makePlayerView(p);
@@ -647,11 +521,11 @@ export class Renderer {
       }
       v.alpha += ((visible ? 1 : 0) - v.alpha) * Math.min(1, dt * 12);
       const show = v.alpha > 0.02 && p.alive;
-      v.stack.root.visible = show; v.label.visible = show && p.id !== viewer.id; v.shadow.visible = show;
+      // A sombra é pintada no chão do térreo: em cima de um piso ela não aparece.
+      v.stack.root.visible = show; v.label.visible = show && p.id !== viewer.id; v.shadow.visible = show && p.z < 0.6;
       if (!show) continue;
       const x = p.px + (p.x - p.px) * alpha, y = p.py + (p.y - p.py) * alpha;
-      const gh = m.heightAt(x, y);
-      const targetElev = (gh + p.elev) * VPF;
+      const targetElev = (p.z + p.elev) * VPF;
       v.elevS += (targetElev - v.elevS) * Math.min(1, dt * 14);
       // Passada: o corpo sobe na troca de perna e desce no apoio, em curva contínua.
       const bob = p.moving && v.castT <= 0 ? 0.9 * (0.5 - 0.5 * Math.cos(Math.PI * (cyc - 0.5))) : 0;
@@ -772,6 +646,7 @@ export class Renderer {
   // ---------------- Ondas de choque ----------------
   /** Anel de luz que se abre no chão (raios em tiles). Fica sob a névoa. */
   private wave(x: number, y: number, r0: number, r1: number, life: number, color: number, alpha = 0.8) {
+    if (this.evZ > 0.5) return; // a onda é pintada no chão do térreo
     let wv = this.waves.find((q) => q.life <= 0);
     if (!wv) {
       if (this.waves.length >= 28) return;
@@ -810,11 +685,25 @@ export class Renderer {
         v = this.makeEffectView(e);
         this.effectViews.set(e.id, v);
       }
-      const vis = this.isTileVisible(e.x, e.y);
+      const vis = this.isTileVisible(e.x, e.y) && !this.scenery.hiddenUnder(e.x, e.y, e.z);
       const fade = Math.min(1, e.life / 0.6, (e.maxLife - e.life + 0.05) / 0.25);
+      /** Altura do efeito na tela (px) e nas unidades das partículas. */
+      const up = e.z * VPF * c.zoom * c.hz;
+      this.fx.baseZ = (e.z * VPF) / PU;
+      // Num andar de cima a mancha não pode ficar pintada no térreo: vai para a pilha de objetos, logo acima do piso.
+      const high = e.z > 0.5 && (!!v.decal || !!v.glow);
+      if (high) {
+        if (!v.lift) { v.lift = new Container(); this.objs.addChild(v.lift); if (v.decal) v.lift.addChild(v.decal); if (v.glow) v.lift.addChild(v.glow); }
+        project(c, e.x, e.y, this.tmp);
+        v.lift.visible = vis;
+        v.lift.position.set(this.tmp.x, this.tmp.y - up);
+        v.lift.scale.set(1, c.gy);
+        v.lift.zIndex = this.sortKey(this.tmp.y, e.z * VPF) - VPT * c.zoom * c.gy + 0.4;
+      }
+      const dk = high ? c.zoom : 1;
       if (v.decal) {
-        v.decal.position.set(e.x * VPT, e.y * VPT);
-        const s = (Math.max(0.05, e.r) * VPT * 2) / v.decal.texture.width;
+        if (high) { v.decal.position.set(0, 0); v.decal.rotation = c.angle; } else v.decal.position.set(e.x * VPT, e.y * VPT);
+        const s = ((Math.max(0.05, e.r) * VPT * 2) / v.decal.texture.width) * dk;
         v.decal.scale.set(s);
         if (e.kind === 'fire') { v.decal.scale.set(s * (1 + Math.sin(this.time * 17 + e.id) * 0.08)); v.decal.alpha = 0.6 * fade; }
         else if (e.kind === 'meteor') { v.decal.alpha = 0.5 + Math.sin(this.time * 20) * 0.3; v.decal.scale.set(s * (1.1 - e.life / e.maxLife * 0.3)); }
@@ -822,8 +711,8 @@ export class Renderer {
         else v.decal.alpha = (v.decal.label === 'a' ? 0.75 : 0.85) * fade;
       }
       if (v.glow) {
-        v.glow.position.set(e.x * VPT, e.y * VPT);
-        v.glow.scale.set((e.r * VPT * 3.2) / 64);
+        if (high) v.glow.position.set(0, 0); else v.glow.position.set(e.x * VPT, e.y * VPT);
+        v.glow.scale.set(((e.r * VPT * 3.2) / 64) * dk);
         v.glow.alpha = (0.32 + Math.sin(this.time * 11 + e.id) * 0.05) * fade;
       }
       if (v.stack) {
@@ -832,7 +721,7 @@ export class Renderer {
           if (v.stack.root.parent) this.objs.removeChild(v.stack.root);
         } else {
           if (!v.stack.root.parent) this.objs.addChild(v.stack.root);
-          const elev = w.map.heightAt(e.x, e.y) * VPF;
+          const elev = e.z * VPF;
           if (e.kind === 'meteor') {
             const fall = (e.life / e.maxLife) * 90 * PU;
             v.stack.place(this.tmp.x, this.tmp.y, c.angle, c.zoom * 2, (elev + fall) / 2, 0);
@@ -860,7 +749,7 @@ export class Renderer {
             const arc = ring.children[0] as Sprite;
             const k = i / n;
             const rad = e.r * VPT * (0.25 + k * 0.85) * c.zoom;
-            ring.position.set(this.tmp.x + Math.cos(this.time * 7 + i * 0.5) * k * 4 * c.zoom * PU, this.tmp.y - i * 2.4 * c.zoom * PU * c.hz);
+            ring.position.set(this.tmp.x + Math.cos(this.time * 7 + i * 0.5) * k * 4 * c.zoom * PU, this.tmp.y - up - i * 2.4 * c.zoom * PU * c.hz);
             ring.scale.set(1, 0.42 * c.gy);
             arc.scale.set((rad * 2) / 64);
             arc.rotation = -this.time * 9 - i * 0.7;
@@ -868,7 +757,7 @@ export class Renderer {
             arc.alpha = (fire ? 0.8 : 0.45 + k * 0.3) * fade;
           }
           if (Math.random() < 0.6) this.fx.emit({ x: e.x + (Math.random() - 0.5) * e.r * 2, y: e.y + (Math.random() - 0.5) * e.r * 2, z: Math.random() * 30, vx: (Math.random() - 0.5) * 3, vy: (Math.random() - 0.5) * 3, vz: 20, life: 0.5, size: fire ? 4 : 2.5, color: fire ? 0xffa040 : 0xffffff, alpha: 0.75, add: fire, tex: fire ? 'flame' : 'spark' });
-          v.root.zIndex = this.sortKey(this.tmp.y, 10);
+          v.root.zIndex = this.sortKey(this.tmp.y, 10 + e.z * VPF);
         }
       }
       if (v.puffs) {
@@ -877,12 +766,12 @@ export class Renderer {
         const n = v.puffs.length;
         for (let i = 0; i < n; i++) {
           const s = v.puffs[i];
-          s.visible = onScr;
+          s.visible = onScr && vis;
           if (!onScr) continue;
           const a = (i / n) * Math.PI * 2 + this.time * 0.3;
           const rr = e.r * 0.55 * (i === 0 ? 0 : 1);
           project(c, e.x + Math.cos(a) * rr, e.y + Math.sin(a) * rr, this.tmp);
-          s.position.set(this.tmp.x, this.tmp.y - (10 + (i % 3) * 8 + Math.sin(this.time + i) * 3) * c.zoom * PU * c.hz);
+          s.position.set(this.tmp.x, this.tmp.y - up - (10 + (i % 3) * 8 + Math.sin(this.time + i) * 3) * c.zoom * PU * c.hz);
           s.scale.set((e.r * VPT * (1.3 + (i % 3) * 0.25) * c.zoom) / 64);
           s.alpha = 0.6 * fade;
         }
@@ -903,6 +792,7 @@ export class Renderer {
         }
       }
     }
+    this.fx.baseZ = 0;
     for (const [id, v] of this.effectViews) if (!seen.has(id)) { this.disposeEffect(v); this.effectViews.delete(id); }
   }
 
@@ -968,6 +858,7 @@ export class Renderer {
   private disposeEffect(v: EView) {
     v.decal?.destroy();
     v.glow?.destroy();
+    v.lift?.destroy({ children: true });
     v.stack?.root.destroy({ children: true });
     v.puffs?.forEach((p) => p.destroy());
     v.root?.destroy({ children: true });
@@ -995,7 +886,7 @@ export class Renderer {
       }
       if (!v) { v = this.makeProjView(pr); this.projViews.set(pr.id, v); }
       project(c, x, y, this.tmp);
-      const elev = w.map.heightAt(x, y) * VPF + 7 * PU;
+      const elev = (pr.z - SHOT_H) * VPF + 7 * PU;
       const ang = c.gy === 1 ? Math.atan2(pr.vy, pr.vx) + c.angle
         : Math.atan2((pr.vx * c.sin + pr.vy * c.cos) * c.gy, pr.vx * c.cos - pr.vy * c.sin);
       const sy = this.tmp.y - elev * c.zoom * c.hz;
@@ -1007,7 +898,7 @@ export class Renderer {
         v.glow.scale.set((c.ppt * (pr.element === 'fire' ? 1.5 : 1.1)) / 64 * (1 + Math.sin(this.time * 30 + pr.id) * 0.08));
       }
       if (v.pool) {
-        v.pool.visible = true;
+        v.pool.visible = pr.z < 1.5; // a luz no chão é do térreo
         v.pool.position.set(x * VPT, y * VPT);
         v.pool.alpha = 0.3 + Math.sin(this.time * 24 + pr.id) * 0.05;
       }
@@ -1110,7 +1001,7 @@ export class Renderer {
       if (!v.glow.parent) this.objs.addChild(v.glow);
       if (v.beam && !v.beam.parent) this.objs.addChild(v.beam);
       if (v.stack && !v.stack.root.parent) this.objs.addChild(v.stack.root);
-      const elev = w.map.heightAt(pk.x, pk.y) * VPF + (3 + Math.sin(this.time * 3 + pk.id) * 1.5) * PU;
+      const elev = pk.z * VPF + (3 + Math.sin(this.time * 3 + pk.id) * 1.5) * PU;
       const z = this.sortKey(this.tmp.y, elev);
       if (v.stack) {
         v.stack.rot = this.time * 0.8 + pk.id;
@@ -1220,6 +1111,10 @@ export class Renderer {
   handleEvents(events: GameEvent[]) {
     const w = this.world;
     for (const e of events) {
+      // Altura do piso em que o evento aconteceu: partículas, números e ondas saem de lá.
+      const ez = e.type === 'kill' ? w.players[e.victim].z : e.type === 'levelUp' || e.type === 'shrine' ? w.players[e.who].z : 'z' in e ? e.z : 0;
+      this.fx.baseZ = (ez * VPF) / PU; this.evZ = ez;
+      if ((e.type === 'combo' || e.type === 'impact' || e.type === 'spike') && this.scenery.hiddenUnder(e.x, e.y, ez)) continue;
       switch (e.type) {
         case 'hit': {
           const vis = e.target === this.viewerId || e.source === this.viewerId || this.isTileVisible(e.x, e.y);
@@ -1266,7 +1161,9 @@ export class Renderer {
         }
         case 'combo': {
           if (!this.isTileVisible(e.x, e.y)) break;
-          const col = e.kind === 'steam' ? 0xffffff : e.kind === 'ice' ? 0xcff0ff : e.kind === 'dust' ? 0xc8a878 : e.kind === 'mud' ? 0x6a4c2e : e.kind === 'deflect' ? 0xffffff : 0xff8a2a;
+          const col = e.kind === 'steam' || e.kind === 'scald' ? 0xffffff : e.kind === 'ice' || e.kind === 'freeze' ? 0xcff0ff : e.kind === 'dust' ? 0xc8a878 : e.kind === 'mud' || e.kind === 'mired' ? 0x6a4c2e : e.kind === 'soak' ? 0x3aa8ff : e.kind === 'deflect' ? 0xffffff : 0xff8a2a;
+          // Reação em cima de um jogador: um anel na cor dela marca quem foi pego.
+          if (e.target !== undefined) this.wave(e.x, e.y, 0.2, 1.4, 0.4, col, 0.9);
           for (let i = 0; i < 14; i++) {
             const a = Math.random() * Math.PI * 2;
             this.fx.emit({ x: e.x, y: e.y, z: 4, vx: Math.cos(a) * 3, vy: Math.sin(a) * 3, vz: 20 + Math.random() * 30, life: 0.6, size: 3.5, color: col, alpha: 0.85, drag: 2, glow: e.kind === 'steam' || e.kind === 'deflect', add: e.kind === 'deflect' });
@@ -1316,7 +1213,10 @@ export class Renderer {
         default: break;
       }
     }
+    this.fx.baseZ = 0; this.evZ = 0;
   }
+  /** Altura do piso do evento em curso (ver `handleEvents`). */
+  private evZ = 0;
 
   private castFx(e: Extract<GameEvent, { type: 'cast' }>) {
     if (e.who !== this.viewerId && !this.isTileVisible(e.x, e.y)) return;
@@ -1359,7 +1259,7 @@ export class Renderer {
       this.nums.push(n);
     }
     n.t.text = String(amount); n.t.tint = color; n.t.visible = true;
-    n.x = x + (Math.random() - 0.5) * 0.4; n.y = y; n.z = 22; n.life = 0.85;
+    n.x = x + (Math.random() - 0.5) * 0.4; n.y = y; n.z = 22 + (this.evZ * VPF) / PU; n.life = 0.85;
     // Golpes fortes ganham número maior.
     n.s = 0.68 + Math.min(1, amount / 32) * 0.6;
     n.vx = (Math.random() - 0.5) * 26;

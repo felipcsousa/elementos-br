@@ -5,15 +5,15 @@ import { bake, EMIT, Vox, type StackModel } from './voxel';
 
 export { VPF, VPT } from './scale';
 
-function h3(x: number, y: number, z: number, s = 0) {
+export function h3(x: number, y: number, z: number, s = 0) {
   let h = (x * 73856093) ^ (y * 19349663) ^ (z * 83492791) ^ (s * 2654435761);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
-const pick = (arr: number[], x: number, y: number, z: number, s = 0) => arr[Math.floor(h3(x, y, z, s) * arr.length)];
+export const pick = (arr: number[], x: number, y: number, z: number, s = 0) => arr[Math.floor(h3(x, y, z, s) * arr.length)];
 
 /** Ruído suave 3D barato (valor interpolado), para manchas de cor. */
-function vnoise(x: number, y: number, z: number, s: number, f: number) {
+export function vnoise(x: number, y: number, z: number, s: number, f: number) {
   x *= f; y *= f; z *= f;
   const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
   const tx = x - xi, ty = y - yi, tz = z - zi;
@@ -28,7 +28,7 @@ function vnoise(x: number, y: number, z: number, s: number, f: number) {
 }
 
 const cache = new Map<string, StackModel>();
-function cached(key: string, make: () => StackModel): StackModel {
+export function cached(key: string, make: () => StackModel): StackModel {
   let m = cache.get(key);
   if (!m) { m = make(); cache.set(key, m); }
   return m;
@@ -279,77 +279,6 @@ export function rockModel(big: boolean, variant: number): StackModel {
   });
 }
 
-/** Trecho de muro de ruína: base de pedra, reboco claro, pilares laqueados e telhado. Eixo x = ao longo do muro. */
-export function wallModel(variant: number): StackModel {
-  return cached('wall' + variant, () => {
-    const v = new Vox(32, 24, 37);
-    const broken = variant > 0;
-    const topAt = (x: number) => (broken ? 15 + Math.floor(vnoise(x, 0, 0, 60 + variant, 0.22) * 14) : 99);
-    for (let x = 0; x < 32; x++) {
-      const top = topAt(x);
-      // Base de pedra em blocos
-      for (let z = 0; z <= 7; z++) for (let y = 3; y <= 20; y++) {
-        const row = Math.floor(z / 4);
-        const joint = (x + row * 4) % 8 === 0 || z % 4 === 3;
-        v.set(x, y, z, joint ? 0x5e5850 : pick(PAL.stone, Math.floor((x + row * 4) / 8), row, 0, variant), 1);
-      }
-      // Reboco
-      for (let z = 8; z <= Math.min(26, top); z++) for (let y = 5; y <= 18; y++) {
-        const crack = broken && Math.abs(z - top + 3 - Math.sin(x * 0.9) * 2) < 0.6;
-        v.set(x, y, z, crack ? 0x8a7d66 : mix(PAL.plaster, 0xb8a888, vnoise(x, y, z, 61, 0.15) * 0.5), crack ? 0 : 2);
-      }
-      // Viga superior
-      if (top >= 27) for (let z = 24; z <= 26; z++) for (let y = 4; y <= 19; y++) v.set(x, y, z, PAL.lacquer, 3);
-    }
-    // Pilares nas pontas (metade em cada trecho: juntos formam um pilar inteiro)
-    for (const x0 of [0, 29]) {
-      const top = Math.min(27, Math.max(topAt(x0), topAt(x0 + 2)));
-      v.box(x0, 4, 8, x0 + 2, 19, top, PAL.lacquer, 3);
-    }
-    // Telhado de telhas
-    for (let k = 0; k <= 7; k++) {
-      const z = 28 + k;
-      const y0 = Math.round(1 + k * 1.45), y1 = Math.round(22 - k * 1.45);
-      for (let x = 0; x < 32; x++) {
-        if (topAt(x) < 30) continue;
-        for (let y = y0; y <= y1; y++) {
-          const ridge = k === 7;
-          const stripe = (x % 4 === 0);
-          const c = ridge ? PAL.roofDark : stripe ? 0x245757 : pick(PAL.roof, x, y, z);
-          v.set(x, y, z, c, ridge ? 5 : 4);
-        }
-      }
-    }
-    if (broken) {
-      // Entulho no pé do muro
-      for (let i = 0; i < 10; i++) {
-        const x = Math.floor(h3(i, 1, variant) * 30) + 1, y = h3(i, 2, variant) < 0.5 ? 1 : 22;
-        v.ellipsoid(x, y, 1, 1.8, 1.4, 1.5, pick(PAL.stone, i, 0, 0), 1);
-      }
-    }
-    return bake(v, { seed: 50 + variant, outline: 2 });
-  });
-}
-
-/** Pilar de canto das ruínas. */
-export function wallPostModel(): StackModel {
-  return cached('wallpost', () => {
-    const v = new Vox(30, 30, 42);
-    const c = 14.5;
-    v.box(4, 4, 0, 25, 25, 7, (x, y, z) => ((x + (z >> 2) * 4) % 8 === 0 || z % 4 === 3 ? 0x5e5850 : pick(PAL.stone, x >> 3, y >> 3, z >> 2)), 1);
-    v.box(8, 8, 8, 21, 21, 29, PAL.lacquer, 3);
-    v.box(7, 7, 25, 22, 22, 26, PAL.gold, 6);
-    for (let k = 0; k <= 8; k++) {
-      const s = 14 - k * 1.5;
-      const curl = k === 0 ? 1 : 0;
-      v.box(c - s, c - s, 30 + k, c + s, c + s, 30 + k, (x, y) => (k === 8 ? PAL.roofDark : (x + y) % 4 === 0 ? 0x245757 : pick(PAL.roof, x, y, k)), 4);
-      if (curl) for (const [x, y] of [[c - s, c - s], [c + s, c - s], [c - s, c + s], [c + s, c + s]]) v.set(x, y, 31, PAL.roofDark, 5);
-    }
-    v.ellipsoid(c, c, 40, 1.6, 1.6, 2, PAL.gold, 6);
-    return bake(v, { seed: 59, outline: 2 });
-  });
-}
-
 export function shrineModel(): StackModel {
   return cached('shrine', () => {
     const v = new Vox(32, 32, 54);
@@ -381,51 +310,6 @@ export function shrineModel(): StackModel {
   });
 }
 
-/**
- * Bloco de morro (um por tile). `open` diz quais lados dão para o vazio (1: -x, 2: +x, 4: -y, 8: +y):
- * lados fechados encostam no vizinho (sem sombra nem contorno), cantos expostos são arredondados.
- */
-export function hillModel(open: number): StackModel {
-  return cached('hill' + open, () => {
-    const H = 16, R = 13;
-    const v = new Vox(32, 32, H);
-    if (open === 0) return bake(v, { seed: 70, light: false });
-    const o = (bit: number) => (open & bit) !== 0;
-    // Centros dos cantos arredondados (só quando os dois lados do canto estão abertos)
-    const corners: [number, number][] = [];
-    if (o(1) && o(4)) corners.push([R, R]);
-    if (o(2) && o(4)) corners.push([31 - R, R]);
-    if (o(1) && o(8)) corners.push([R, 31 - R]);
-    if (o(2) && o(8)) corners.push([31 - R, 31 - R]);
-    const inside = (x: number, y: number, z: number) => {
-      // Encosta levemente inclinada: o topo recua um pouco nos lados abertos
-      const inset = Math.max(0, z - 10) * 0.35;
-      if ((o(1) && x < inset) || (o(2) && x > 31 - inset) || (o(4) && y < inset) || (o(8) && y > 31 - inset)) return false;
-      for (const [cx, cy] of corners) {
-        const qx = (cx === R ? x < cx : x > cx), qy = (cy === R ? y < cy : y > cy);
-        if (qx && qy && Math.hypot(x - cx, y - cy) > R - inset) return false;
-      }
-      return true;
-    };
-    for (let x = 0; x < 32; x++) for (let y = 0; y < 32; y++) for (let z = 0; z < H; z++) {
-      if (!inside(x, y, z)) continue;
-      let c: number, m = 1;
-      if (z >= H - 2) {
-        c = mix(pick(PAL.grass, x >> 2, y >> 2, z), PAL.grassLight, h3(x, y, z, 2) > 0.92 ? 0.25 : 0.06);
-        m = 2;
-      } else if (z === H - 3) { c = PAL.grassDark; m = 2; }
-      else {
-        const band = Math.floor((z + Math.sin(x * 0.4 + y * 0.3) * 1.2) / 3);
-        c = [0x8a6a48, 0x7a5a3c, 0x96785a, 0x6e5034][band % 4];
-        if (h3(x, y, z, 77) > 0.94) c = 0xa89a88;
-      }
-      v.set(x, y, z, c, m);
-    }
-    return bake(v, { seed: 70 + open, solidSides: 15 & ~open, ao: 0.3, hl: 0.8, sh: -0.05 });
-  });
-}
-
-// ---------------- Efeitos sólidos ----------------
 /** Muralha de terra (o eixo y é o comprimento). */
 export function earthWallModel(variant: number): StackModel {
   return cached('ewall' + variant, () => {

@@ -8,7 +8,7 @@ export class InputState {
   /** O mouse já se moveu sobre o jogo (antes disso a posição 0,0 não é mira de verdade). */
   private mouseIn = false;
   left = false; right = false;
-  private swap = false; private interact = false; private select = -1; private cycle = 0;
+  private swap = false; private interact = false;
   private off: (() => void)[] = [];
 
   constructor(target: HTMLElement) {
@@ -23,9 +23,6 @@ export class InputState {
       this.keys.add(e.code);
       if (e.code === 'KeyX' || e.code === 'Tab') this.swap = true;
       if (e.code === 'KeyF') this.interact = true;
-      if (e.code === 'Digit1') this.select = 0;
-      if (e.code === 'Digit2') this.select = 1;
-      if (e.code === 'Digit3') this.select = 2;
     });
     on(window, 'keyup', (e) => this.keys.delete(e.code));
     on(window, 'blur', () => { this.keys.clear(); this.left = this.right = false; });
@@ -34,12 +31,12 @@ export class InputState {
     on(target, 'mousedown', (e) => { if (e.button === 0) this.left = true; if (e.button === 2) this.right = true; });
     on(window, 'mouseup', (e) => { if (e.button === 0) this.left = false; if (e.button === 2) this.right = false; });
     on(target, 'contextmenu', (e) => e.preventDefault());
-    on(target, 'wheel', (e) => { this.cycle += Math.sign(e.deltaY); });
   }
 
   dispose() { this.off.forEach((f) => f()); }
 
-  cameraTurn(): number { return (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0); }
+  /** A câmera gira com Z e C: Q e E ficaram para as técnicas. */
+  cameraTurn(): number { return (this.keys.has('KeyC') ? 1 : 0) - (this.keys.has('KeyZ') ? 1 : 0); }
 
   build(r: Renderer, p: Player): PlayerInput {
     const inp = emptyInput();
@@ -49,22 +46,23 @@ export class InputState {
     const l = Math.hypot(sx, sy) || 1;
     const mv = r.screenDirToWorld(sx / l, sy / l);
     inp.moveX = mv.x; inp.moveY = mv.y;
-    // Mira no plano da altura do jogador (morro, pilar, salto): sem isso a mira desvia quando ele está no alto.
-    const aim = r.screenToWorld(this.mouseX, this.mouseY, r.aimPlaneVox(p));
+    // Mira no piso que está sob o cursor (sacada, topo de chapada, chão lá embaixo): o tiro vai para aquela altura.
+    const aim = r.pickAim(this.mouseX, this.mouseY);
     const half = Math.min(r.cam.W, r.cam.H) / 2 || 1;
     if (this.mouseIn) r.lookHint = { x: (this.mouseX - r.cam.W / 2) / half, y: (this.mouseY - r.cam.H / 2) / half, t: r.now };
-    inp.aimX = aim.x; inp.aimY = aim.y;
+    inp.aimX = aim.x; inp.aimY = aim.y; inp.aimZ = aim.z;
     if (Math.hypot(aim.x - p.x, aim.y - p.y) < 0.05) inp.aimX = p.x + Math.cos(p.facing);
     inp.basic = this.left;
-    inp.tech = this.right;
+    // Cada técnica tem sua tecla: botão direito, Q e E (1, 2 e 3 também servem).
+    const t = this.right || k.has('Digit1') ? 0 : k.has('KeyQ') || k.has('Digit2') ? 1 : k.has('KeyE') || k.has('Digit3') ? 2 : -1;
+    inp.tech = t >= 0;
+    inp.selectTech = t;
     inp.dash = k.has('Space') || k.has('ShiftLeft');
     inp.ult = k.has('KeyR');
     inp.swapElement = this.swap;
     inp.interact = this.interact;
-    inp.selectTech = this.select;
-    inp.cycleTech = Math.max(-1, Math.min(1, this.cycle));
     return inp;
   }
 
-  consumeEdges() { this.swap = false; this.interact = false; this.select = -1; this.cycle = 0; }
+  consumeEdges() { this.swap = false; this.interact = false; }
 }

@@ -169,6 +169,8 @@ interface P {
   x: number; y: number; z: number; vx: number; vy: number; vz: number;
   life: number; max: number; size: number; grow: number; alpha: number;
   grav: number; drag: number; sprite: Sprite; tw: number; orient: boolean;
+  /** Altura do piso em que a partícula quica. */
+  fz: number;
 }
 
 export interface EmitOpts {
@@ -185,6 +187,8 @@ export class Particles {
   private free: Sprite[] = [];
   private readonly max = 1800;
   private tmp = { x: 0, y: 0 };
+  /** Altura do piso do que está emitindo agora (andar de cima): soma-se ao z de cada partícula. */
+  baseZ = 0;
 
   emit(o: EmitOpts) {
     if (this.live.length >= this.max) {
@@ -201,7 +205,7 @@ export class Particles {
     s.blendMode = o.add ? 'add' : 'normal';
     s.visible = true;
     this.live.push({
-      x: o.x, y: o.y, z: o.z ?? 0, vx: o.vx ?? 0, vy: o.vy ?? 0, vz: o.vz ?? 0,
+      x: o.x, y: o.y, z: (o.z ?? 0) + this.baseZ, fz: this.baseZ, vx: o.vx ?? 0, vy: o.vy ?? 0, vz: o.vz ?? 0,
       life: o.life, max: o.life, size: o.size, grow: o.grow ?? 0, alpha: o.alpha ?? 1,
       grav: o.grav ?? 0, drag: o.drag ?? 0, sprite: s,
       tw: s.texture.width, orient: tex === 'spark',
@@ -217,7 +221,7 @@ export class Particles {
       p.vx *= dk; p.vy *= dk;
       p.x += p.vx * dt; p.y += p.vy * dt;
       p.vz -= p.grav * dt; p.z += p.vz * dt;
-      if (p.z < 0) { p.z = 0; p.vz *= -0.3; p.vx *= 0.6; p.vy *= 0.6; }
+      if (p.z < p.fz) { p.z = p.fz; p.vz *= -0.3; p.vx *= 0.6; p.vy *= 0.6; }
       project(cam, p.x, p.y, this.tmp);
       const k = p.life / p.max;
       const u = cam.zoom * PU;

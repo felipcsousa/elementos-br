@@ -1,11 +1,11 @@
-import { CanvasSource, Rectangle, Texture } from 'pixi.js';
-import { B_ASH, B_FOREST, B_GROVE, B_HIGHLAND, B_MARSH, G_BURNT, G_DIRT, G_GRASS, G_PLANK, G_ROCK, G_SAND, G_STONE, G_WATER, type GameMap } from '../sim/map';
+import { CanvasSource, Texture } from 'pixi.js';
+import { B_ASH, B_FOREST, B_GROVE, B_HIGHLAND, B_MARSH, G_BURNT, G_COBBLE, G_DIRT, G_GRASS, G_PLANK, G_ROCK, G_SAND, G_STONE, G_TATAMI, G_WATER, G_WOOD, type GameMap } from '../sim/map';
 import { mix, PAL, shade } from './palette';
 import { VPT } from './scale';
 
 /** Ordem de camadas: quem "passa por cima" na borda (a mais baixa ganha a sombra). */
-const LAYER = [6, 1, 0, 2, 5, 3, 4, 7]; // por tipo: grass, sand, water, dirt, stone, burnt, rock, plank
-const JAG = [0.32, 0.05, -0.3, 0.16, -0.12, 0.22, 0.2, -0.02];
+const LAYER = [6, 1, 0, 2, 5, 3, 4, 7, 9, 10, 8]; // por tipo: grass, sand, water, dirt, stone, burnt, rock, plank, wood, tatami, cobble
+const JAG = [0.32, 0.05, -0.3, 0.16, -0.12, 0.22, 0.2, -0.02, -0.02, -0.02, -0.08];
 
 /** Cor que a grama puxa em cada região e quanto (0 = grama padrão da campina). */
 const GRASS_TINT: [number, number][] = [[0, 0], [0x1c4a3c, 0.5], [0x86c070, 0.3], [0xa9a258, 0.46], [0x40593a, 0.44], [0x6c644c, 0.62]];
@@ -85,9 +85,6 @@ class Lattice {
  */
 export class GroundPainter {
   readonly texture: Texture;
-  /** Topo dos morros (transparente fora do platô), em fatias de um tile. */
-  private hillSrc: CanvasSource | null = null;
-  private hillTex = new Map<number, Texture>();
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private src: CanvasSource;
@@ -130,79 +127,6 @@ export class GroundPainter {
     for (let ty = 0; ty < S; ty++) for (let tx = 0; tx < S; tx++) this.shadowTile(tx, ty);
     this.src = new CanvasSource({ resource: this.canvas, scaleMode: 'linear' });
     this.texture = new Texture({ source: this.src });
-    this.paintHills();
-  }
-
-  /** Grama do topo dos morros com borda orgânica (campo bilinear + ruído) e linha escura no beiral. */
-  private paintHills() {
-    const m = this.m, S = m.size, T = VPT;
-    let any = false;
-    for (let i = 0; i < S * S; i++) if (m.gh[i]) { any = true; break; }
-    if (!any) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = this.P; canvas.height = this.P;
-    const ctx = canvas.getContext('2d')!;
-    const gh = (x: number, y: number) => (x < 0 || y < 0 || x >= S || y >= S ? 0 : m.gh[y * S + x] ? 1 : 0);
-    const img = ctx.createImageData(T, T), u32 = new Uint32Array(img.data.buffer);
-    const rBig = this.rBig, rMid = this.rMid, rFine = this.rFine, uTile = this.uTile;
-    for (let ty = 0; ty < S; ty++) for (let tx = 0; tx < S; tx++) {
-      if (!m.gh[ty * S + tx]) continue;
-      u32.fill(0);
-      const ti = ty * S + tx, ta = this.tA[ti];
-      const h00 = gh(tx - 1, ty - 1), h10 = gh(tx, ty - 1), h20 = gh(tx + 1, ty - 1);
-      const h01 = gh(tx - 1, ty), h11 = 1, h21 = gh(tx + 1, ty);
-      const h02 = gh(tx - 1, ty + 1), h12 = gh(tx, ty + 1), h22 = gh(tx + 1, ty + 1);
-      const ox = tx * T;
-      for (let py = 0; py < T; py++) {
-        const gy = ty * T + py, v = uTile[gy];
-        this.nBig.row(gy, ox, ox + T - 1, rBig);
-        this.nMid.row(gy, ox, ox + T - 1, rMid);
-        this.nFine.row(gy, ox, ox + T - 1, rFine);
-        const topY = py < T >> 1;
-        const ha0 = topY ? h00 : h01, ha1 = topY ? h10 : h11, ha2 = topY ? h20 : h21;
-        const hb0 = topY ? h01 : h02, hb1 = topY ? h11 : h12, hb2 = topY ? h21 : h22;
-        for (let px = 0; px < T; px++) {
-          const gx = ox + px, u = uTile[gx];
-          const leftX = px < T >> 1;
-          const g00 = leftX ? ha0 : ha1, g10 = leftX ? ha1 : ha2;
-          const g01 = leftX ? hb0 : hb1, g11 = leftX ? hb1 : hb2;
-          const f = g00 * (1 - u) * (1 - v) + g10 * u * (1 - v) + g01 * (1 - u) * v + g11 * u * v;
-          const nm = rMid[gx], nf = rFine[gx];
-          const e = f + (nm - 0.5) * 0.22 + (nf - 0.5) * 0.06;
-          if (e < 0.5) continue;
-          let c = this.colorOf(G_GRASS, gx, gy, rBig[gx], nm, nf, 0, 0);
-          if (ta > 0.01) c = tint(c, this.tR[ti], this.tG[ti], this.tB[ti], ta);
-          c = mix(c, 0xfff0b0, 0.13);
-          let a = 0xff000000;
-          if (e < 0.535) { c = 0x24402a; a = 0xe6000000; } else if (e < 0.6) c = mix(c, PAL.grassLight, 0.5 * (0.6 - e) / 0.065 + 0.15);
-          u32[py * T + px] = a | ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
-        }
-      }
-      ctx.putImageData(img, tx * T, ty * T);
-    }
-    // Tufos por cima
-    ctx.globalCompositeOperation = 'source-atop';
-    const main = this.ctx;
-    this.ctx = ctx;
-    for (let ty = 0; ty < S; ty++) for (let tx = 0; tx < S; tx++) if (m.gh[ty * S + tx]) this.decorGrass(tx, ty);
-    this.ctx = main;
-    this.hillSrc = new CanvasSource({ resource: canvas, scaleMode: 'linear' });
-  }
-
-  /** Textura do topo do morro no tile (ou null se não for morro). */
-  /**
-   * Topo do morro no tile, com margem (em texels) para os lados que encostam em outro morro: cobre a emenda
-   * entre tiles. A pintura é contínua, então a sobreposição não aparece. Null se o mapa não tem morro.
-   */
-  hillTop(tx: number, ty: number, l = 0, r = 0, t = 0, b = 0): Texture | null {
-    if (!this.hillSrc) return null;
-    const i = ty * this.m.size + tx;
-    let tex = this.hillTex.get(i);
-    if (!tex) {
-      tex = new Texture({ source: this.hillSrc, frame: new Rectangle(tx * VPT - l, ty * VPT - t, VPT + l + r, VPT + t + b) });
-      this.hillTex.set(i, tex);
-    }
-    return tex;
   }
 
   /** Campos de cor por região, borrados para a troca de uma região para outra levar alguns tiles. */
@@ -378,6 +302,38 @@ export class GroundPainter {
         if (sh > 0.94 && nf > 0.5) c = mix(c, 0x9fe0f0, 0.35);
         return c;
       }
+      case G_WOOD: {
+        // Assoalho de casa: tábuas estreitas e enceradas, emendas desencontradas.
+        const row = gy >> 2, py = gy & 3;
+        const lx = gx + ((hash2(row, 17) * 48) | 0), px = lx % 48;
+        if (py === 0 || px === 0) return 0x4a3220;
+        const h = hash2((lx / 48) | 0, row);
+        let c = mix(0x9a6a3c, 0xb98a52, h);
+        if (py === 1) c = mix(c, 0xe2bd84, 0.18);
+        if (SIN_LUT[((gx * 0.35 + h * 40 + nm * 5) * SIN_K) & SIN_MASK] > 0.92) c = mix(c, 0x7a5230, 0.28);
+        return shade(c, 0.96 + nf * 0.06);
+      }
+      case G_TATAMI: {
+        // Tatame: esteiras de dois tiles por um, palha trançada e debrum escuro.
+        const tr = gy >> 5, lx = gx + (tr & 1) * 32, px = lx & 63, py = gy & 31;
+        if (px < 2 || py < 2 || px > 61 || py > 29) return px === 0 || py === 0 ? 0x2a2a24 : 0x3f4a34;
+        let c = mix(0xb7b47c, 0xc9c690, hash2(lx >> 6, tr));
+        if ((gy & 1) === 0) c = mix(c, 0x9a9862, 0.2);
+        if (hash2(gx >> 1, gy) > 0.93) c = mix(c, 0xdcd9a8, 0.3);
+        return shade(c, 0.97 + nf * 0.05);
+      }
+      case G_COBBLE: {
+        // Calçamento: pedras pequenas e arredondadas, com rejunte escuro.
+        const row = gy >> 3, lx = gx + (row & 1) * 5 + ((hash2(row, 5) * 3) | 0), col = (lx / 10) | 0;
+        const px = lx % 10, py = gy & 7;
+        if (px === 0 || py === 0) return mix(0x3d3833, PAL.moss[0], nf > 0.66 ? 0.4 : 0);
+        const h = hash2(col, row);
+        let c = mix(0x8f8779, 0xb0a794, h);
+        c = mix(c, 0x77705f, hash2(col * 5, row * 9) * 0.3 + nb * 0.15);
+        if (px === 1 || py === 1) c = mix(c, 0xdcd4c0, 0.22);
+        else if (px === 9 || py === 7) c = mix(c, 0x3a3430, 0.28);
+        return shade(c, 0.96 + nf * 0.07);
+      }
       default: return 0xff00ff;
     }
   }
@@ -402,7 +358,6 @@ export class GroundPainter {
     const m = this.m, S = m.size;
     if (tx < 0 || ty < 0 || tx >= S || ty >= S) return;
     const i = ty * S + tx;
-    if (m.gh[i]) return;
     const g = m.ground[i];
     const c = this.ctx, T = VPT;
     const ox = tx * T, oy = ty * T;
@@ -539,12 +494,9 @@ export class GroundPainter {
       g.addColorStop(0, `rgba(16,12,36,${a})`); g.addColorStop(0.6, `rgba(16,12,36,${a * 0.6})`); g.addColorStop(1, 'rgba(16,12,36,0)');
       c.fillStyle = g; c.fillRect(cx + dx - r, cy + dy - r, r * 2, r * 2);
     };
-    if (m.gh[i]) {
-      let edge = false;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = tx + dx, ny = ty + dy; if (nx >= 0 && ny >= 0 && nx < S && ny < S && !m.gh[ny * S + nx]) edge = true; }
-      if (edge) blob(T * 1.05, 0.32);
-    }
-    const id = m.objAt[i];
+    // Debaixo de teto ou de laje o chão fica na penumbra.
+    if (m.covered(tx, ty, 0)) { c.fillStyle = 'rgba(16,12,36,0.2)'; c.fillRect(tx * T, ty * T, T, T); }
+    const id = m.objAt[0][i];
     if (id < 0) return;
     const o = m.objects[id];
     if (!o.alive) return;
@@ -553,7 +505,9 @@ export class GroundPainter {
       case 'bigrock': blob(T * 0.7, 0.42, 2, 3); break;
       case 'rock': blob(T * 0.48, 0.38, 1, 2); break;
       case 'bush': blob(T * 0.6, 0.34, 1, 2); break;
-      case 'wall': blob(T * 0.72, 0.36, 2, 3); break;
+      case 'wall': case 'window': case 'cliff': blob(T * 0.8, 0.34, 2, 3); break;
+      case 'column': case 'crate': case 'barrel': case 'shelf': case 'furnace': blob(T * 0.55, 0.36, 1, 2); break;
+      case 'table': case 'screen': blob(T * 0.5, 0.26, 1, 2); break;
       case 'shrine': blob(T * 0.85, 0.4); break;
       case 'lantern': blob(T * 0.5, 0.4, 1, 2); break;
       default: break;
@@ -577,14 +531,9 @@ export class GroundPainter {
   update() { this.src.update(); }
 
   destroy() {
-    for (const t of this.hillTex.values()) t.destroy();
-    this.hillTex.clear();
-    const hc = this.hillSrc?.resource as HTMLCanvasElement | undefined;
-    this.hillSrc?.destroy();
     this.texture.destroy();
     this.src.destroy();
     // Solta a memória dos canvas grandes já (não espera o GC).
     this.canvas.width = this.canvas.height = 0;
-    if (hc) hc.width = hc.height = 0;
   }
 }

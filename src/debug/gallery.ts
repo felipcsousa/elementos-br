@@ -1,7 +1,8 @@
 import { Container, Graphics, type Application } from 'pixi.js';
 import {
-  bushModel, earthWallModel, herbModel, lanternModel, pillarModel, playerModel, rockModel, scrollModel, shrineModel, treeModel, wallModel, wallPostModel,
+  bushModel, earthWallModel, herbModel, lanternModel, pillarModel, playerModel, rockModel, scrollModel, shrineModel, treeModel,
 } from '../render/models';
+import { barrelModel, cliffModel, columnModel, crateModel, furnaceModel, parapetModel, screenModel, shelfModel, stairModel, tableModel, wallModel } from '../render/build';
 import { initTextures } from '../render/particles';
 import { Stack } from '../render/stack';
 import type { StackModel } from '../render/voxel';
@@ -18,7 +19,9 @@ export function showGallery(app: Application, which: string, zoom: number) {
   if (which === 'env') {
     rows.push([treeModel(0), treeModel(1), treeModel(2), treeModel(3), bushModel(0), bushModel(2)]);
     rows.push([treeModel(4), treeModel(5), lanternModel(), bushModel(3), bushModel(4)]);
-    rows.push([rockModel(true, 0), rockModel(false, 1), wallModel(0), wallModel(1), wallPostModel(), shrineModel()]);
+    rows.push([rockModel(true, 0), rockModel(false, 1), shrineModel(), cliffModel(0, 15, 0), cliffModel(1, 15, 1), cliffModel(2, 15, 0)]);
+    rows.push([wallModel(0, 5), wallModel(1, 5, true), wallModel(2, 5), wallModel(3, 3), wallModel(4, 5), wallModel(5, 5, true), wallModel(6, 5)]);
+    rows.push([parapetModel(0, 5), columnModel(3), stairModel(0, 3, 1), stairModel(2, 3, 2), crateModel(0), barrelModel(), tableModel(), shelfModel(), screenModel(), furnaceModel()]);
     rows.push([earthWallModel(0), pillarModel(), scrollModel('fire', true), herbModel()]);
   } else {
     const pose = which === 'cast' ? 3 : which === 'walk' ? 1 : 0;

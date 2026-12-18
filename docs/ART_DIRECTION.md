@@ -10,7 +10,7 @@ Personagens, nomes, símbolos e emblemas são originais. Não use tatuagens, sí
 
 | Tema | Regra | Onde está |
 |---|---|---|
-| Câmera | Isométrica: inclinação de 38° (chão achatado a 0,78 no Y da tela) e giro base de 45°. Q/E giram em passos de 90°, então a vista está sempre numa diagonal. A câmera adianta até 2,5 tiles na direção da mira e o enquadramento encaixa o raio de visão na largura. Árvores, prédios e muralhas que cobrem um jogador visível esmaecem. `?cam=classic` mostra a vista antiga. | `view.ts`, `renderer.ts` |
+| Câmera | Isométrica: inclinação de 38° (chão achatado a 0,78 no Y da tela) e giro base de 45°. Z e C giram em passos de 90°, então a vista está sempre numa diagonal. A câmera adianta até 2,5 tiles na direção da mira e o enquadramento encaixa o raio de visão na largura. Árvores, prédios e muralhas que cobrem um jogador visível esmaecem. `?cam=classic` mostra a vista antiga. | `view.ts`, `renderer.ts` |
 | Nitidez | Texturas de voxel assadas com 2×2 texels por voxel (`TEX_RES`) e filtro linear: bordas nítidas em qualquer giro, sem serrilhar. | `voxel.ts` |
 | Ambiente | Sombras de nuvem atravessando o chão, vaga-lumes, brilho na água e pétalas das cerejeiras. Só em volta da câmera e no que o jogador enxerga. | `renderer.ts` (`updateAmbient`) |
 | Escala | 32 voxels por tile (`VPT`) e 16 por andar (`VPF`). Efeitos antigos usam unidades de 16 por tile, multiplicadas por `PU`. | `src/render/scale.ts` |
@@ -19,7 +19,8 @@ Personagens, nomes, símbolos e emblemas são originais. Não use tatuagens, sí
 | Tinta | Contorno externo `INK #1a1220`, feito de silhuetas dilatadas atrás das fatias. Também há linhas internas entre materiais diferentes (`mat`). Material 0 não ganha linha. O bit `EMIT` marca voxels que brilham e ignoram a luz. | `voxel.ts` |
 | Paleta | Use as cores de `PAL`. O fundo e a névoa usam `#0d0a1f` (violeta quase preto). | `palette.ts` |
 | Chão | Pintado à mão em canvas: bordas orgânicas com ruído, linha escura na borda da camada de cima, espuma na margem da água, lajotas com chanfro, decorações e sombras de contato. | `ground.ts` |
-| Morros | O penhasco é modelo voxel, com lados abertos ou fechados por máscara e cantos arredondados. O topo é um sprite pintado, com borda escura e uma faixa de luz. A névoa sobre o topo usa o mesmo texel da camada do chão, sem grade. | `models.ts`, `ground.ts`, `renderer.ts` |
+| Construções | Peças por tile, sem contorno de tinta (elas se encostam): parede ligada aos vizinhos por máscara, janela, parapeito, coluna, maciço de rocha ou de muralha, piso de andar, degrau e telhado de quatro águas tirado de uma função de altura. Um andar tem 40 voxels (`STOREY`). | `build.ts` |
+| Dentro e fora | A construção que cobre o jogador (ou a da soleira em que ele pisa) abre: some tudo o que está acima do nível dele e as paredes da frente descem até um toco com tampa escura. Fechada, só a casca aparece. Peça que tapa o jogador fica translúcida. | `scenery.ts`, `stack.ts` (`setCut`) |
 
 ## Personagens
 
@@ -49,39 +50,48 @@ Vale para personagens e cenário (`voxel.ts`).
 
 ## Mapa
 
-Gerado em `src/sim/map.ts`. `npx tsx scripts/mapdump.ts [semente]` desenha o mapa em texto.
+O modelo do mapa fica em `src/sim/map.ts` e o gerador em `src/sim/mapgen/`: `terrain.ts` (regiões, água, rio, estradas, vegetação), `building.ts` (construções), `structures.ts` (muralha, chapada, palafita), `landmarks.ts` (um marco por região) e `finish.ts` (arremate, surgimentos, itens). São 128 tiles de lado e três níveis de piso (térreo, 1º e 2º andar; `NL` e `FLOOR_H` em `config.ts`).
 
 - Nove regiões numa grade 3×3 de sementes deslocadas, com divisas tortas por ruído. O centro é sempre campina, com o templo.
-- Seis tipos de região, cada um com grama, vegetação, marco e partículas próprios:
+- Seis tipos de região, cada um com grama, vegetação, marco e partículas próprios. Uma região pode sair duas vezes; a segunda ganha o outro marco:
 
 | Região | Chão e vegetação | Marco |
 |---|---|---|
-| Campina | grama padrão, copas verdes, flores | Vila: três casas de duas portas em volta de um largo |
-| Mata Fechada | grama azulada, pinheiros densos, cogumelos | Ruínas com santuário |
-| Bosque das Cerejeiras | grama clara com pétalas, cerejeiras, touceiras de bambu | Jardim: anel de lajes, lanternas e santuário |
-| Planalto de Pedra | grama seca, rocha natural, morros, muita pedra | Círculo de menires com santuário |
-| Alagado | grama escura, poças, juncos (escondem como arbusto) | Docas: tablado e passarelas sobre um lago |
-| Terra Queimada | cinza, fendas de brasa, basalto, árvores secas | Cratera com santuário |
+| Campina (centro) | grama padrão, copas verdes, flores | Templo do Centro: muralha com caminho de ronda e quatro portões, pátio calçado, salão de dois andares com galeria em volta do santuário, dois pavilhões |
+| Campina | idem | Vila: estalagem e sobrados de dois andares, casas e celeiro em volta de uma praça |
+| Mata Fechada | grama azulada, pinheiros densos | Fortaleza: muralha com trechos caídos e torre de menagem em ruínas, sem telhado. Ou Posto de Caça: pavilhão de dois andares, torre de vigia e cabanas |
+| Bosque das Cerejeiras | grama clara com pétalas, cerejeiras, bambu | Pagode de três andares com beirais e o santuário no alto. Ou Casa de Chá com terraço |
+| Planalto de Pedra | grama seca, rocha natural, muita pedra | Chapada: topo andável, segundo patamar com o santuário, rampas escavadas e túnel com câmara por baixo. Ou Torre do Planalto, com mirante |
+| Alagado | grama escura, poças, juncos (escondem como arbusto) | Palafitas: plataformas de tábua sobre estacas, casas em cima, passarelas e escadas até a água; por baixo se anda, coberto |
+| Terra Queimada | cinza, fendas de brasa, basalto, árvores secas | Forja: galpão de tijolo com fornalhas e passadiço em volta, no andar de cima. Ou Cratera com santuário |
 
+- Construções menores espalhadas entre os marcos: torres de vigia de três níveis, casas, sobrados e chapadas pequenas.
+- A função `building` (em `mapgen/building.ts`) monta qualquer construção, em fases com nome: paredes com portas e janelas, cômodos por divisão com uma porta em cada divisória, escadas encostadas numa parede (trocando de parede a cada andar e longe das portas), terraço com parapeito ou beiral quando o andar de cima é menor, vão central com galeria, mobília e itens. No fim confere que todo piso se alcança a partir da porta e conserta o que não se alcança.
+- Andares na simulação: o jogador tem altura (`Player.z`). Sobe degrau de até 0,9 (escada, rampa) e cai de qualquer borda sem parapeito. O projétil vai em linha reta até a altura do piso mirado e depois nivela; bate em parede, laje e chão, e passa por cima de parapeito e pelo vão da janela. A visão é em três dimensões: laje e telhado tapam. Golpes em área, fogo no chão e itens só valem no piso em que estão.
 - Um rio em arco contorna o centro, passa pelo alagado e sai por duas bordas.
 - Estradas de terra ligam o templo aos marcos, mais um anel externo incompleto. Onde cruzam água viram ponte de tábuas (`G_PLANK`).
+- Pisos de dentro: assoalho (`G_WOOD`), tatame (`G_TATAMI`) e calçamento de pátio (`G_COBBLE`). No térreo são pintados no chão; nos andares de cima são peças de laje.
 - Lanternas de pedra nos marcos e na beira das estradas, com poça de luz quente no chão.
-- A grama de cada região é uma tinta sobre a grama padrão (`GRASS_TINT` em `ground.ts`), borrada por alguns tiles na divisa.
-- O minimapa usa a cor de cada região. A placa mostra o nome do marco ou da região onde o jogador está (`GameMap.placeName`).
-- Itens dentro dos marcos (`rich`) dão mais pergaminhos. Ninguém nasce dentro do templo.
+- O minimapa mostra telhados na cor da telha, relevo de chapada e muralha com luz e sombra, e escadas a céu aberto. A placa mostra o marco ou a região e o andar em que o jogador está.
+- Itens: os melhores (`rich`) ficam nos andares de cima. Ninguém nasce dentro de construção.
+- Os bots andam por caminho (`src/sim/nav.ts`: grafo com escadas e quedas, A*) quando o destino está em outro andar ou atrás de parede.
 
 ## Som
 
 Tudo sintetizado na hora em `src/audio/audio.ts` (Web Audio, sem arquivos).
 
-- Áudio espacial: cada som com posição passa por um panner HRTF, na direção em que a fonte aparece na tela. A distância baixa o volume e tira os agudos. O que está fora da visão soa abafado.
-- Passos de quem anda a até 10 tiles são ouvidos mesmo sem ver o jogador, com o som do chão pisado (grama, pedra, tábua, água, farfalhar no arbusto). Parado, ninguém faz barulho.
+- Áudio espacial: cada som com posição passa por um panner HRTF, na direção em que a fonte aparece na tela. A distância baixa o volume e tira os agudos. O que não tem linha reta até o ouvinte soa abafado.
+- Andares: a fonte acima ou abaixo sobe ou desce no panner, e o que está do outro lado de uma laje chega só grave. Dá para ouvir alguém andando no andar de cima.
+- Acústica por lugar: campo aberto, cômodo de madeira, salão (templo, forja, pagode) e caverna (túnel da chapada) têm reverberação própria, com resposta ao impulso sintetizada. Só a do lugar em que o ouvinte está fica aberta.
+- Dentro de casa o vento vira um ronco grave, as folhas somem e os bichos quase não se ouvem. Entram os sons do lugar: madeira que range, goteira no túnel, ronco da fornalha na forja. No alto e a céu aberto (mirante, topo de chapada, muralha) o vento sopra mais.
+- Passos de quem anda a até 10 tiles são ouvidos mesmo sem ver o jogador, com o som do chão pisado: grama, pedra, calçamento, tábua, assoalho oco (mais grave no andar de cima), água, farfalhar no arbusto e degrau que range. No tatame o passo quase não se ouve. Quem pula de uma borda faz um baque. Parado, ninguém faz barulho.
 - Cada técnica tem som próprio: fogo é sopro de ruído, água é gota e chiado, terra é tambor e cascalho, ar é silvo.
 - Só para quem joga: estalo de acerto (mais agudo com o dano), notas ao pegar item, arpejo ao subir de maestria, tambores quando a zona muda, batimento com vida baixa.
 - Camadas contínuas: vento por região, folhas, água por perto, fogo por perto, ronco do cataclismo perto da borda e zumbido do santuário pronto. Bichos por região (pássaros, sapos, grilos, coruja).
-- Frases soltas de koto ao fundo. Com a zona fechando, um tambor marca o tempo.
+- Frases soltas de koto ao fundo. Com a zona fechando, um tambor marca o tempo. Golpe supremo e meteoro abaixam o fundo por um instante.
+- Reações entre elementos (congelar, enlamear, vapor, encharcar, atiçar) têm som e um anel no alvo; o HUD nomeia a reação para quem causou e para quem levou.
 - `M` liga e desliga. O botão do menu faz o mesmo. A escolha fica salva.
-- `window.__audio.probe()` devolve pico, RMS e vozes ativas, para medir sem ouvir.
+- `window.__audio.probe()` devolve pico, RMS, vozes ativas e o tipo de lugar (`space`), para medir sem ouvir.
 
 ## Efeitos
 
@@ -91,7 +101,7 @@ Tudo sintetizado na hora em `src/audio/audio.ts` (Web Audio, sem arquivos).
 - Luz da cena (`renderer.ts`, camada `post`): uma gradação em `multiply` (quente no alto à esquerda, fria embaixo à direita, `TEX.grade`), uma luz quente aditiva em volta de quem a câmera segue e a vinheta.
 - Quem a câmera segue tem um anel sob os pés e uma seta na direção da mira, na cor do elemento (`placeSelfMarks`).
 - Golpes: onda de choque no chão (`wave`, sob a névoa), o boneco cresce e avermelha por um instante (`hitT`) e o número de dano cresce com o valor. Dourado é dano que você causou; vermelho, dano que você levou.
-- Projéteis de fogo e água iluminam o chão por onde passam. Santuário pronto e pergaminho de elemento ganham uma coluna de luz (`TEX.beam`).
+- Projéteis de fogo e água iluminam o chão por onde passam. Santuário pronto ganha uma coluna de luz (`TEX.beam`). O pergaminho de elemento também, mas ele está desligado (`SECOND_ELEMENT` em `config.ts`).
 - Barras de vida sobre os bonecos: placa de tinta, rastro claro do dano recente e marcas a cada 25.
 - Zona: o lado de fora escurece na cor do cataclismo, a borda tem brilho em faixas e solta partículas do elemento (chamas, gotas, poeira ou vento). A próxima zona é um tracejado que gira devagar.
 
@@ -109,18 +119,22 @@ Tudo sintetizado na hora em `src/audio/audio.ts` (Web Audio, sem arquivos).
 - HUD:
   - no alto à direita, o minimapa com o relógio da zona em anel e a placa com tempo, cataclismo, vivos e abates;
   - no alto à esquerda, os abates;
-  - embaixo, o emblema do elemento, vida, chi e maestria, e as quatro técnicas. A recarga é um leque escuro com os segundos no meio;
+  - embaixo, o emblema do elemento, vida, chi e maestria, e seis espaços: básico, três técnicas (botão direito, Q e E), impulso e golpe supremo. Técnica sem pergaminho aparece tracejada, já no lugar dela. Sem chi para o custo, o espaço fica apagado. A recarga é um leque escuro com os segundos no meio;
   - a borda da tela avermelha ao levar dano e pulsa com menos de 30 de vida.
 - As trocas de cena passam por um véu de tinta (`#veil`), que cobre a trava de cerca de 0,6 s da pintura do chão.
 
 ## Ferramentas de revisão
 
 - `?gallery=chars|walk|cast|env&zoom=N` mostra os modelos em vários ângulos. `&el=fire` mostra um elemento só e `&looks=4` as aparências 4 a 7.
-- `?tp=x,y` começa a partida com o jogador nesse ponto do mapa.
+- `?tp=x,y` começa a partida com o jogador nesse ponto do mapa. Um terceiro valor escolhe o andar: `?tp=58,59,1`.
+- `npx tsx scripts/mapdump.ts [semente] [nível|todos|nada] [x0 y0 x1 y1]` desenha o mapa em texto, um nível por vez. `npx tsx scripts/mapdump.ts confere 150` gera 150 mapas e confere surgimentos, santuários, escadas e pisos sem acesso.
+- `npx tsx scripts/andares.ts [semente]` sobe e desce cada escada do mapa, pula de uma muralha e testa o parapeito.
+- `npx tsx scripts/impressao.ts` imprime uma impressão digital de 40 mapas e 6 partidas de bots. O jogo é determinístico: se os números não mudam depois de uma refatoração, o comportamento da simulação não mudou.
 - `?zoom=N` aproxima a câmera no jogo.
 - `?cam=classic|b|c|d`, `?pitch=`, `?yaw=`, `?frame=`, `?look=`, `?rotmode=`, `?shake=`, `?xray=` testam variações de câmera (ver `view.ts`).
 - `?perf` registra no console o custo de render por quadro e os bakes de luz (também em `window.__perf`).
-- Medição em 2026-11-16, em um Mac com Chrome headless, 1440×900, depois dos personagens em alta resolução e do mapa por regiões:
-  - de 1,2 a 1,6 ms de CPU por quadro, a 60 quadros por segundo;
-  - pintura do chão de 0,65 a 1 s ao iniciar;
-  - cerca de 110 MB de heap JS.
+- Medição em 2026-11-16, em um Mac com Chrome headless, 1440×900, com o mapa de 128 tiles e andares:
+  - de 0,8 a 1,3 ms de CPU por quadro, a 60 quadros por segundo;
+  - pintura do chão de 1,0 a 1,2 s ao iniciar;
+  - cerca de 95 MB de heap JS;
+  - 30 ms para gerar um mapa.

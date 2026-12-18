@@ -1,4 +1,6 @@
-import { B_ASH, B_FOREST, B_GROVE, B_HIGHLAND, B_MARSH, G_PLANK, G_ROCK, G_STONE, G_WATER } from '../sim/map';
+import { FLOOR_H, NL } from '../sim/config';
+import { sightClear } from '../sim/los';
+import { B_ASH, B_FOREST, B_GROVE, B_HIGHLAND, B_MARSH, G_COBBLE, G_PLANK, G_ROCK, G_STONE, G_TATAMI, G_WATER, G_WOOD, S_WOOD, type GameMap, type Stair } from '../sim/map';
 import type { GameEvent, Player } from '../sim/types';
 import type { World } from '../sim/world';
 
@@ -9,6 +11,14 @@ import type { World } from '../sim/world';
  * na tela (direita da tela = direita do ouvinte, alto da tela = à frente). A distância baixa o volume e tira
  * os agudos; o que está fora da visão do jogador (atrás de muro, na névoa) soa abafado. Passos de quem está
  * por perto são ouvidos mesmo sem ser visto: parar de andar é ficar em silêncio.
+ *
+ * Andares: a fonte acima ou abaixo do ouvinte sobe ou desce no panner (o HRTF dá a pista de altura), e o que
+ * está do outro lado de uma laje chega grave e abafado: dá para ouvir alguém andando no andar de cima.
+ *
+ * Acústica: o lugar em que o ouvinte está escolhe a reverberação (campo aberto, cômodo de madeira, salão,
+ * caverna) e muda o fundo: dentro de casa o vento e os bichos ficam lá fora, e entram os sons do lugar
+ * (madeira que range, goteira no túnel, fornalha na forja). O chão muda o passo: assoalho oco, tatame surdo,
+ * pedra seca, escada que range.
  */
 
 /** O que o motor de som precisa saber de quem escuta. */
@@ -17,13 +27,15 @@ export interface Listener {
   viewerId: number;
   /** Ângulo da câmera (o mesmo de `Cam.angle`). */
   angle: number;
-  /** O tile está à vista de quem a câmera segue? */
-  visible: (x: number, y: number) => boolean;
   /** Partida de demonstração do menu: tudo mais baixo, sem sons de interface. */
   attract: boolean;
 }
 
-interface Pos { x: number; y: number }
+interface Pos { x: number; y: number; z?: number }
+
+type Space = 'open' | 'room' | 'hall' | 'cave';
+/** Reverberação de cada lugar: duração (s), queda, corte dos agudos (Hz) e quanto entra na mistura. */
+const SPACES: Record<Space, [number, number, number, number]> = { open: [0.7, 9, 2600, 0.05], room: [0.45, 11, 3800, 0.2], hall: [1.9, 3, 5200, 0.3], cave: [2.7, 2.1, 1900, 0.42] };
 
 const MAX_VOICES = 40;
 const STORE = 'eb-audio';
@@ -45,8 +57,15 @@ export class AudioEngine {
   private last: Record<string, number> = {};
 
   // Ouvinte
-  private lx = 0; private ly = 0; private cos = 1; private sin = 0;
-  private visible: (x: number, y: number) => boolean = () => true;
+  private lx = 0; private ly = 0; private lz = 0; private cos = 1; private sin = 0;
+  private map: GameMap | null = null;
+  /** Mandada de reverberação: uma por tipo de lugar, só a do lugar atual fica aberta. */
+  private rev = {} as Record<Space, { conv: ConvolverNode; wet: GainNode }>;
+  private space: Space = 'open';
+  /** Fornalhas do mapa atual (roncam de perto) e última altura de cada jogador (para o baque da queda). */
+  private furnaces: Pos[] = [];
+  private lastZ = new Map<number, number>();
+  private roomT = 3;
 
   // Camadas contínuas: ganho e panorama de cada uma.
   private loops: Record<string, { gain: GainNode; pan: StereoPannerNode; filter: BiquadFilterNode }> = {};
@@ -81,6 +100,24 @@ export class AudioEngine {
     this.sfx = ctx.createGain(); this.sfx.gain.value = 0.9; this.sfx.connect(this.master);
     this.amb = ctx.createGain(); this.amb.gain.value = 0.8; this.amb.connect(this.master);
     this.music = ctx.createGain(); this.music.gain.value = 0.5; this.music.connect(this.master);
+    // Reverberação: resposta ao impulso sintetizada (ruído que decai, com os agudos cortados e algumas primeiras reflexões).
+    for (const k of Object.keys(SPACES) as Space[]) {
+      const [dur, decay, lp] = SPACES[k];
+      const n = Math.floor(ctx.sampleRate * dur), buf = ctx.createBuffer(2, n, ctx.sampleRate), a = Math.exp((-2 * Math.PI * lp) / ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch);
+        let prev = 0;
+        for (let i = 0; i < n; i++) { prev = prev * a + (Math.random() * 2 - 1) * (1 - a); d[i] = prev * Math.exp((-i / ctx.sampleRate) * decay); }
+        for (let r = 0; r < 6; r++) d[Math.floor((0.004 + Math.random() * 0.035) * ctx.sampleRate)] += (Math.random() < 0.5 ? -0.5 : 0.5) * (1 - r / 7);
+      }
+      const conv = ctx.createConvolver();
+      conv.buffer = buf;
+      const g = ctx.createGain(); g.gain.value = k === 'open' ? SPACES.open[3] : 0;
+      conv.connect(g).connect(this.master);
+      // Só a reverberação do lugar atual recebe sinal; as outras ficam paradas, sem custo.
+      if (k === 'open') this.sfx.connect(conv);
+      this.rev[k] = { conv, wet: g };
+    }
     // Dois segundos de ruído branco servem de matéria-prima para vento, água, fogo e impactos.
     const n = ctx.sampleRate * 2;
     this.noiseBuf = ctx.createBuffer(1, n, ctx.sampleRate);
@@ -119,12 +156,12 @@ export class AudioEngine {
 
   /** Pico do sinal na saída (0..1) e vozes ativas: para medir sem ouvir (`window.__audio`). */
   probe() {
-    if (!this.ctx) return { state: 'off', peak: 0, rms: 0, voices: 0 };
+    if (!this.ctx) return { state: 'off', peak: 0, rms: 0, voices: 0, space: this.space };
     const buf = new Float32Array(this.analyser.fftSize);
     this.analyser.getFloatTimeDomainData(buf);
     let peak = 0, sum = 0;
     for (const v of buf) { peak = Math.max(peak, Math.abs(v)); sum += v * v; }
-    return { state: this.ctx.state, peak, rms: Math.sqrt(sum / buf.length), voices: this.voices };
+    return { state: this.ctx.state, peak, rms: Math.sqrt(sum / buf.length), voices: this.voices, space: this.space };
   }
 
   // ================= Vozes =================
@@ -139,21 +176,23 @@ export class AudioEngine {
     const g = ctx.createGain();
     let tail: AudioNode = g;
     if (pos) {
-      const dx = pos.x - this.lx, dy = pos.y - this.ly;
-      const d = Math.hypot(dx, dy);
+      const dx = pos.x - this.lx, dy = pos.y - this.ly, dz = (pos.z ?? this.lz) - this.lz;
+      const dh = Math.hypot(dx, dy), d = Math.hypot(dh, dz * 1.3);
       if (d > range) return null;
       const k = 1 - d / range;
-      const occl = d > 1.5 && !this.visible(pos.x, pos.y);
-      g.gain.value = vol * k * k * (occl ? 0.6 : 1);
+      // Tapado: sem linha reta até a fonte. Do outro lado de uma laje (outro andar) chega só o grave.
+      const occl = d > 1.5 && !!this.map && !sightClear(this.map, this.lx, this.ly, this.lz + 1.5, pos.x, pos.y, (pos.z ?? this.lz) + 1);
+      const slab = occl && Math.abs(dz) > 1.2;
+      g.gain.value = vol * k * k * (slab ? 0.55 : occl ? 0.6 : 1);
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = occl ? 700 + 1800 * k : 1600 + 16000 * k * k;
+      lp.frequency.value = slab ? 320 + 600 * k : occl ? 700 + 1800 * k : 1600 + 16000 * k * k;
       const pan = ctx.createPanner();
       pan.panningModel = 'HRTF'; pan.distanceModel = 'linear'; pan.rolloffFactor = 0;
-      // Direção como na tela: direita = +x; alto da tela = à frente do ouvinte (-z).
+      // Direção como na tela: direita = +x; alto da tela = à frente do ouvinte (-z). A altura da fonte vai no eixo Y.
       const rx = dx * this.cos - dy * this.sin, ry = dx * this.sin + dy * this.cos;
-      const s = d > 0.05 ? Math.max(d, 1.5) / d : 0;
-      pan.positionX.value = rx * s; pan.positionY.value = 0; pan.positionZ.value = s ? ry * s : -1.5;
+      const s = dh > 0.05 ? Math.max(dh, 1.5) / dh : 0;
+      pan.positionX.value = rx * s; pan.positionY.value = dz * 1.4; pan.positionZ.value = s ? ry * s : -1.5;
       g.connect(lp).connect(pan).connect(this.sfx);
       tail = pan;
     } else {
@@ -232,7 +271,7 @@ export class AudioEngine {
     this.sync(L);
     for (const e of events) {
       switch (e.type) {
-        case 'cast': this.cast(e.ability, e.who === me ? null : { x: e.x, y: e.y }, e.who === me); break;
+        case 'cast': this.cast(e.ability, e.who === me ? null : e, e.who === me); break;
         case 'hit': {
           if (!this.gate('hit' + e.target, 0.05)) break;
           const mine = e.source === me, onMe = e.target === me;
@@ -251,7 +290,7 @@ export class AudioEngine {
           if (!big && !this.gate('imp' + e.kind, 0.04)) break;
           const v = this.voice(e, big ? 34 : 13, big ? 1 : 0.32, big ? 1.2 : 0.2, big ? 2 : 0);
           if (!v) break;
-          if (big) { this.drum(v, 0, 46, 1, 1.1); this.noise(v, 0, 0.9, 'lowpass', 2400, 90, 0.5, 0.9, 0.004); this.noise(v, 0.05, 0.5, 'bandpass', 900, 300, 0.8, 0.4); }
+          if (big) { this.duck(0.45); this.drum(v, 0, 46, 1, 1.1); this.noise(v, 0, 0.9, 'lowpass', 2400, 90, 0.5, 0.9, 0.004); this.noise(v, 0.05, 0.5, 'bandpass', 900, 300, 0.8, 0.4); }
           else if (e.element === 'fire') this.noise(v, 0, 0.14, 'bandpass', 1300, 400, 1, 0.7);
           else if (e.element === 'water') { this.noise(v, 0, 0.16, 'bandpass', 2200, 700, 1.2, 0.6); this.tone(v, 0, 0.1, 'sine', 420, 200, 0.3); }
           else if (e.element === 'earth') { this.drum(v, 0, 85, 0.7, 0.14); this.noise(v, 0.02, 0.12, 'highpass', 2600, 1800, 0.5, 0.2); }
@@ -262,10 +301,11 @@ export class AudioEngine {
           if (!this.gate('combo' + e.kind, 0.12)) break;
           const v = this.voice(e, 16, 0.5, 0.8);
           if (!v) break;
-          if (e.kind === 'steam') this.noise(v, 0, 0.7, 'highpass', 2800, 6500, 0.4, 0.5, 0.03);
-          else if (e.kind === 'ice') { this.bell(v, 0, 1760, 0.35, 0.5); this.noise(v, 0, 0.2, 'highpass', 5000, 7000, 0.6, 0.25); }
+          if (e.kind === 'steam' || e.kind === 'scald') this.noise(v, 0, 0.7, 'highpass', 2800, 6500, 0.4, 0.5, 0.03);
+          else if (e.kind === 'soak') { this.tone(v, 0, 0.14, 'sine', 480, 220, 0.5); this.noise(v, 0, 0.2, 'bandpass', 1800, 700, 1, 0.4); }
+          else if (e.kind === 'ice' || e.kind === 'freeze') { this.bell(v, 0, 1760, 0.35, 0.5); this.noise(v, 0, 0.2, 'highpass', 5000, 7000, 0.6, 0.25); }
           else if (e.kind === 'deflect') this.bell(v, 0, 990, 0.45, 0.35);
-          else if (e.kind === 'mud') { this.tone(v, 0, 0.18, 'sine', 160, 70, 0.6); this.noise(v, 0, 0.2, 'lowpass', 500, 200, 0.6, 0.4); }
+          else if (e.kind === 'mud' || e.kind === 'mired') { this.tone(v, 0, 0.18, 'sine', 160, 70, 0.6); this.noise(v, 0, 0.2, 'lowpass', 500, 200, 0.6, 0.4); }
           else if (e.kind === 'dust') this.noise(v, 0, 0.5, 'bandpass', 700, 300, 0.5, 0.4, 0.05);
           else this.noise(v, 0, 0.6, 'bandpass', 500, 2200, 0.7, 0.6, 0.08); // fogo que se espalha
           break;
@@ -288,7 +328,7 @@ export class AudioEngine {
           if (v) { this.bell(v, 0, 147, 0.9, 1.9); this.drum(v, 0, 52, 0.7, 0.5); }
           if (L.attract) break;
           if (e.killer === me && e.victim !== me) { const u = this.voice(null, 1, 0.3, 1.6, 2); if (u) { this.pluck(u, 0.05, YO[5], 0.9); this.pluck(u, 0.17, YO[7], 0.9); this.pluck(u, 0.29, YO[8], 1, 1.1); } }
-          if (e.victim === me) { const u = this.voice(null, 1, 0.5, 2, 2); if (u) { this.tone(u, 0, 1.6, 'sawtooth', 147, 55, 0.25, 0.02); this.tone(u, 0, 1.8, 'sine', 110, 41, 0.7, 0.02); } }
+          if (e.victim === me) { this.duck(0.3); const u = this.voice(null, 1, 0.5, 2, 2); if (u) { this.tone(u, 0, 1.6, 'sawtooth', 147, 55, 0.25, 0.02); this.tone(u, 0, 1.8, 'sine', 110, 41, 0.7, 0.02); } }
           break;
         }
         case 'pickup': {
@@ -309,7 +349,7 @@ export class AudioEngine {
           break;
         }
         case 'shrine': {
-          const v = this.voice(e.who === me ? null : e, 18, 0.5, 2.4, 2);
+          const v = this.voice(e.who === me ? null : { x: e.x, y: e.y, z: w.players[e.who]?.z }, 18, 0.5, 2.4, 2);
           if (v) { this.bell(v, 0, 392, 0.7, 2.2); this.bell(v, 0.12, 587.33, 0.45, 1.8); }
           break;
         }
@@ -327,6 +367,7 @@ export class AudioEngine {
   /** Som de cada técnica. Os próprios golpes saem do centro; os dos outros, de onde foram lançados. */
   private cast(id: string, pos: Pos | null, mine: boolean) {
     if (!mine && !this.gate('cast' + id, 0.03)) return;
+    if (id === 'inferno' || id === 'tsunami' || id === 'fissure' || id === 'cyclone') this.duck(0.5);
     const V = (range: number, vol: number, dur: number, prio = mine ? 2 : 1) => this.voice(pos, range, vol * (mine ? 0.8 : 1), dur, prio);
     let v: GainNode | null;
     switch (id) {
@@ -365,9 +406,13 @@ export class AudioEngine {
   // ================= Ambiente (todo quadro) =================
   private sync(L: Listener) {
     const p = L.world.players[L.viewerId];
-    this.lx = p.x; this.ly = p.y;
+    this.lx = p.x; this.ly = p.y; this.lz = p.z;
+    if (this.map !== L.world.map) {
+      this.map = L.world.map;
+      this.furnaces = this.map.objects.filter((o) => o.kind === 'furnace').map((o) => ({ x: o.tx + 0.5, y: o.ty + 0.5, z: o.level * FLOOR_H }));
+      this.lastZ.clear();
+    }
     this.cos = Math.cos(L.angle); this.sin = Math.sin(L.angle);
-    this.visible = L.visible;
   }
 
   update(dt: number, L: Listener) {
@@ -393,29 +438,46 @@ export class AudioEngine {
     /** Panorama de um ponto do mundo, pela posição na tela. */
     const panOf = (x: number, y: number) => ((x - me.x) * this.cos - (y - me.y) * this.sin) / 7;
 
+    // Onde o ouvinte está: debaixo de teto, a acústica e o fundo mudam.
+    const { space, stilt } = this.placeOf(m, me);
+    this.enter(space, now);
+    const inside = space !== 'open' && !stilt;
+    /** No alto e a céu aberto (mirante, topo de chapada, muralha) o vento sopra mais. */
+    const high = space === 'open' && me.z >= FLOOR_H - 0.1 ? Math.min(NL - 1, me.z / FLOOR_H) : 0;
+
     // Vento: mais forte e mais agudo no planalto, grave e baixo na terra queimada; rajadas lentas.
     const gust = 0.65 + 0.25 * Math.sin(t * 0.43) + 0.18 * Math.sin(t * 1.1 + 1.3);
-    const windLv = [0.05, 0.03, 0.045, 0.13, 0.03, 0.07][b] ?? 0.05;
-    set('wind', windLv * gust, Math.sin(t * 0.21) * 0.4, b === B_HIGHLAND ? 620 + gust * 260 : b === B_ASH ? 240 : 380 + gust * 120);
-    set('leaves', ([0.008, 0.03, 0.028, 0, 0.012, 0][b] ?? 0) * (0.5 + gust * 0.6), Math.sin(t * 0.33 + 2) * 0.5);
+    const windLv = ([0.05, 0.03, 0.045, 0.13, 0.03, 0.07][b] ?? 0.05) * (inside ? (space === 'cave' ? 0.5 : 0.3) : 1 + high * 0.7);
+    // De dentro, o vento vira um ronco grave nas frestas.
+    set('wind', windLv * gust, Math.sin(t * 0.21) * 0.4, inside ? (space === 'cave' ? 150 : 210) : (b === B_HIGHLAND ? 620 + gust * 260 : b === B_ASH ? 240 : 380 + gust * 120) + high * 150);
+    set('leaves', inside ? 0 : ([0.008, 0.03, 0.028, 0, 0.012, 0][b] ?? 0) * (0.5 + gust * 0.6), Math.sin(t * 0.33 + 2) * 0.5);
 
     // Água: a mais próxima em volta, pelo lado em que está.
     let wd = 99, wx = 0, wy = 0;
     for (let r = 0; r <= 9 && wd > 90; r += 1.5) for (let k = 0; k < 10; k++) {
       const a = (k / 10) * Math.PI * 2 + r, x = me.x + Math.cos(a) * r, y = me.y + Math.sin(a) * r;
-      if (m.groundAt(x, y) === G_WATER) { wd = r; wx = x; wy = y; break; }
+      if (m.ground[m.idx(Math.max(0, Math.min(m.size - 1, Math.floor(x))), Math.max(0, Math.min(m.size - 1, Math.floor(y))))] === G_WATER) { wd = r; wx = x; wy = y; break; }
     }
     const wk = wd > 90 ? 0 : (1 - wd / 10) ** 2;
-    set('water', wk * 0.085 * (0.8 + 0.2 * Math.sin(t * 2.3) * Math.sin(t * 0.7)), wd < 1 ? 0 : panOf(wx, wy), 750 + 350 * Math.sin(t * 0.9));
+    // Do andar de cima ou de dentro de casa a água chega mais baixa e mais grave; debaixo das palafitas, mais perto.
+    const wm = inside ? 0.35 : stilt ? 1.3 : m.levelOf(me.z) > 0 ? 0.6 : 1;
+    set('water', wk * 0.085 * wm * (0.8 + 0.2 * Math.sin(t * 2.3) * Math.sin(t * 0.7)), wd < 1 ? 0 : panOf(wx, wy), (inside ? 420 : 750) + 350 * Math.sin(t * 0.9));
 
     // Fogo por perto: ronco contínuo, e estalos soltos vindos de cada chama.
     let fk = 0, fx = 0, fy = 0, fd = 99;
     for (const e of w.effects) {
       if (e.dead || e.kind !== 'fire') continue;
-      const d = Math.hypot(e.x - me.x, e.y - me.y);
+      const d = Math.hypot(e.x - me.x, e.y - me.y) + Math.abs(e.z - me.z) * 2;
       if (d > 11) continue;
       fk += (1 - d / 11) ** 2;
       if (d < fd) { fd = d; fx = e.x; fy = e.y; }
+    }
+    // Fornalha acesa: o mesmo ronco, mais cheio.
+    for (const f of this.furnaces) {
+      const d = Math.hypot(f.x - me.x, f.y - me.y) + Math.abs((f.z ?? 0) - me.z) * 2;
+      if (d > 11) continue;
+      fk += 1.6 * (1 - d / 11) ** 2;
+      if (d < fd) { fd = d; fx = f.x; fy = f.y; }
     }
     set('fire', Math.min(0.16, fk * 0.05), fd < 90 ? panOf(fx, fy) : 0);
     this.crackleT -= 0.1;
@@ -434,20 +496,22 @@ export class AudioEngine {
 
     // Santuário pronto por perto: zumbido que guia até ele.
     let sd = 99, sx = 0, sy = 0;
-    for (const s of m.shrines) { if (s.cooldown > 0) continue; const d = Math.hypot(s.x - me.x, s.y - me.y); if (d < sd) { sd = d; sx = s.x; sy = s.y; } }
+    for (const s of m.shrines) { if (s.cooldown > 0) continue; const d = Math.hypot(s.x - me.x, s.y - me.y) + Math.abs(s.z - me.z) * 1.5; if (d < sd) { sd = d; sx = s.x; sy = s.y; } }
     if (this.drone) {
       const k = sd < 10 ? (1 - sd / 10) ** 2 : 0;
       this.drone.gain.gain.setTargetAtTime(k * 0.03 * (0.8 + 0.2 * Math.sin(t * 2.6)), now, 0.3);
       this.drone.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, sd < 90 ? panOf(sx, sy) : 0)), now, 0.2);
     }
 
-    // Bichos de cada região, espalhados em volta do ouvinte.
+    // Bichos de cada região, espalhados em volta do ouvinte. São do lado de fora: de dentro, quase não se ouvem.
     this.critterT -= 0.1;
     if (this.critterT <= 0) {
-      this.critterT = 1.2 + Math.random() * 4.5;
+      this.critterT = (1.2 + Math.random() * 4.5) * (inside ? 2.5 : 1);
       const a = Math.random() * Math.PI * 2, r = 4 + Math.random() * 7;
-      this.critter(b, { x: me.x + Math.cos(a) * r, y: me.y + Math.sin(a) * r });
+      this.critter(b, { x: me.x + Math.cos(a) * r, y: me.y + Math.sin(a) * r, z: 0 });
     }
+
+    this.roomTone(space, me);
 
     // Vida baixa: batimento. Só para quem joga, não para quem o espectador acompanha.
     if (me.alive && me.hp < 30 && !L.attract && L.viewerId === w.humanId) {
@@ -468,25 +532,97 @@ export class AudioEngine {
     }
   }
 
-  /** Passos: cada um que anda por perto marca o chão em que pisa. */
+  /** Tipo de lugar em que o ouvinte está, pela construção que o cobre. `stilt`: debaixo das palafitas, com a água por perto. */
+  private placeOf(m: GameMap, me: Player): { space: Space; stilt: boolean } {
+    const tx = Math.floor(me.x), ty = Math.floor(me.y), lv = m.levelOf(me.z);
+    if (!m.inBounds(tx, ty) || !m.covered(tx, ty, lv)) return { space: 'open', stilt: false };
+    const bd = m.buildings[m.bld[ty * m.size + tx] - 1];
+    if (!bd) return { space: 'room', stilt: false };
+    return { space: bd.kind === 'mesa' ? 'cave' : bd.kind === 'hall' || bd.kind === 'tower' ? 'hall' : 'room', stilt: bd.kind === 'stilt' && lv === 0 };
+  }
+
+  /** Abre a reverberação do lugar e fecha as outras. Ao trocar, a cauda do lugar anterior termina sozinha. */
+  private enter(space: Space, now: number) {
+    if (space !== this.space) {
+      try { this.sfx.disconnect(this.rev[this.space].conv); } catch { /* já solta */ }
+      this.sfx.connect(this.rev[space].conv);
+      this.space = space; this.roomT = 1.5 + Math.random() * 2;
+    }
+    for (const k of Object.keys(SPACES) as Space[]) this.rev[k].wet.gain.setTargetAtTime(k === space ? SPACES[k][3] : 0, now, 0.3);
+  }
+
+  /** Sons do lugar, de vez em quando e de algum ponto em volta: goteira na caverna, madeira que range nas casas e salões. */
+  private roomTone(space: Space, me: Player) {
+    this.roomT -= 0.1;
+    if (space === 'open' || this.roomT > 0) return;
+    const a = Math.random() * Math.PI * 2, r = 1.5 + Math.random() * 4.5, pos = { x: me.x + Math.cos(a) * r, y: me.y + Math.sin(a) * r, z: me.z };
+    if (space === 'cave') {
+      this.roomT = 1.2 + Math.random() * 3.6;
+      const v = this.voice(pos, 12, 0.5, 0.4, 0), f = 1500 + Math.random() * 900;
+      if (v) { this.tone(v, 0, 0.05, 'sine', f, f * 0.55, 0.8, 0.001); this.tone(v, 0.07, 0.09, 'sine', f * 1.5, f * 1.9, 0.25, 0.002); }
+    } else {
+      this.roomT = (space === 'hall' ? 7 : 5) + Math.random() * 9;
+      const v = this.voice(pos, 12, 0.32, 0.7, 0), f = 240 + Math.random() * 160;
+      if (v) { this.noise(v, 0, 0.3 + Math.random() * 0.25, 'bandpass', f, f * 1.7, 11, 0.9, 0.06); this.tone(v, 0, 0.22, 'sawtooth', f * 0.31, f * 0.36, 0.1, 0.05); }
+    }
+  }
+
+  /** Abaixa o fundo por um instante para um som grande passar (golpe supremo, meteoro). */
+  private duck(to: number) {
+    const now = this.ctx!.currentTime;
+    for (const [g, base] of [[this.amb, 0.8], [this.music, 0.5]] as [GainNode, number][]) {
+      g.gain.cancelScheduledValues(now);
+      g.gain.setTargetAtTime(base * to, now, 0.03);
+      g.gain.setTargetAtTime(base, now + 0.35, 0.6);
+    }
+  }
+
+  /** Passos: cada um que anda por perto marca o chão em que pisa. Quem cai de um andar faz um baque. */
   private steps(dt: number, w: World, me: Player) {
+    const m = w.map;
     for (const p of w.players) {
-      if (!p.alive || !p.moving || p.elev > 0.3 || p.dashT > 0) { this.stepT.delete(p.id); continue; }
       const self = p.id === me.id;
       const d = self ? 0 : Math.hypot(p.x - me.x, p.y - me.y);
-      if (d > 10) continue;
+      const pz = this.lastZ.get(p.id) ?? p.z;
+      this.lastZ.set(p.id, p.z);
+      if (!p.alive || d > 13) { this.stepT.delete(p.id); continue; }
+      if (pz - p.z > 1.2) {
+        // Pulou de uma borda: baque no chão de baixo.
+        const v = this.voice(self ? null : p, 14, self ? 0.3 : 0.5, 0.3, 1);
+        if (v) { this.drum(v, 0, 62, 0.9, 0.2); this.noise(v, 0, 0.1, 'lowpass', 700, 200, 0.7, 0.6, 0.002); }
+      }
+      if (!p.moving || p.elev > 0.3 || p.dashT > 0 || d > 10) { this.stepT.delete(p.id); continue; }
       const tt = (this.stepT.get(p.id) ?? 0.12) - dt;
       if (tt > 0) { this.stepT.set(p.id, tt); continue; }
       this.stepT.set(p.id, 0.31 + (p.id % 5) * 0.008);
-      const v = this.voice(self ? null : p, 10, self ? 0.1 : 0.34, 0.15, 0);
+      const g = m.groundAt(p.x, p.y, p.z);
+      const stair = m.stairUnder(p.x, p.y, p.z);
+      // Tatame abafa o passo: quem anda nele quase não é ouvido.
+      const quiet = !stair && g === G_TATAMI;
+      const v = this.voice(self ? null : p, 10, (self ? 0.1 : 0.34) * (quiet ? 0.45 : 1), 0.2, 0);
       if (!v) continue;
-      const g = w.map.groundAt(p.x, p.y), j = 0.9 + Math.random() * 0.2;
-      if (g === G_WATER) { this.noise(v, 0, 0.13, 'bandpass', 2200 * j, 800, 1, 0.9, 0.004); this.tone(v, 0, 0.07, 'sine', 380 * j, 180, 0.3); }
-      else if (g === G_PLANK) { this.tone(v, 0, 0.07, 'sine', 260 * j, 140, 0.9, 0.002); this.noise(v, 0, 0.03, 'bandpass', 1500, 900, 2, 0.5, 0.001); }
-      else if (g === G_STONE || g === G_ROCK) this.noise(v, 0, 0.04, 'bandpass', 2100 * j, 1300, 2.2, 0.9, 0.001);
-      else if (w.map.bushAt(p.x, p.y)) this.noise(v, 0, 0.14, 'highpass', 3600 * j, 2400, 0.5, 0.8, 0.02); // farfalhar no arbusto
-      else this.noise(v, 0, 0.06, 'lowpass', 900 * j, 350, 0.7, 0.9, 0.003);
+      this.footfall(v, g, stair, p.z > 1, m.bushAt(p.x, p.y, p.z));
     }
+  }
+
+  /** O som de um passo no piso `g`: degrau, água, tábua, assoalho (oco, mais grave no andar de cima), tatame, pedra, mato. */
+  private footfall(v: GainNode, g: number, stair: Stair | null, upstairs: boolean, bush: boolean) {
+    const j = 0.9 + Math.random() * 0.2;
+    if (stair) {
+      if (stair.look === S_WOOD) { this.tone(v, 0, 0.08, 'sine', 210 * j, 120, 0.9, 0.002); this.noise(v, 0, 0.05, 'bandpass', 900, 600, 3, 0.4, 0.002); if (Math.random() < 0.35) this.noise(v, 0.03, 0.16, 'bandpass', 380 * j, 620 * j, 12, 0.5, 0.04); }
+      else this.noise(v, 0, 0.05, 'bandpass', 1700 * j, 1000, 2, 0.9, 0.001);
+    } else if (g === G_WATER) { this.noise(v, 0, 0.13, 'bandpass', 2200 * j, 800, 1, 0.9, 0.004); this.tone(v, 0, 0.07, 'sine', 380 * j, 180, 0.3); }
+    else if (g === G_PLANK) { this.tone(v, 0, 0.07, 'sine', 260 * j, 140, 0.9, 0.002); this.noise(v, 0, 0.03, 'bandpass', 1500, 900, 2, 0.5, 0.001); }
+    else if (g === G_WOOD) {
+      const up = upstairs ? 0.72 : 1;
+      this.tone(v, 0, 0.09, 'sine', 190 * j * up, 105 * up, 0.9, 0.002); this.tone(v, 0, 0.05, 'triangle', 420 * j * up, 300 * up, 0.3, 0.002);
+      this.noise(v, 0, 0.025, 'bandpass', 1900, 1200, 2, 0.35, 0.001);
+      if (upstairs && Math.random() < 0.18) this.noise(v, 0.02, 0.18, 'bandpass', 330 * j, 520 * j, 12, 0.4, 0.05);
+    } else if (g === G_TATAMI) this.noise(v, 0, 0.07, 'lowpass', 420 * j, 180, 0.6, 0.9, 0.006);
+    else if (g === G_COBBLE) { this.noise(v, 0, 0.035, 'bandpass', 2600 * j, 1500, 2.4, 0.9, 0.001); this.noise(v, 0.02, 0.05, 'highpass', 4200, 3000, 0.5, 0.18, 0.004); }
+    else if (g === G_STONE || g === G_ROCK) this.noise(v, 0, 0.04, 'bandpass', 2100 * j, 1300, 2.2, 0.9, 0.001);
+    else if (bush) this.noise(v, 0, 0.14, 'highpass', 3600 * j, 2400, 0.5, 0.8, 0.02);
+    else this.noise(v, 0, 0.06, 'lowpass', 900 * j, 350, 0.7, 0.9, 0.003);
   }
 
   private critter(biome: number, pos: Pos) {
