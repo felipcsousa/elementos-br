@@ -15,6 +15,16 @@ Protótipo jogável de **battle royale isométrico em voxel** para navegador: qu
 - **Combate e progressão:** ataque básico com cargas, três técnicas, impulso, golpe supremo, pergaminhos, maestria e itens.
 - **Bots e balanceamento orientado por dados:** bots com pathfinding A* entre andares; scripts de simulação em lote medem vitórias por elemento, duelos e duração de partida.
 
+## Galeria
+
+| Combate isométrico | Morros e construções | Água e esmaecimento |
+| --- | --- | --- |
+| ![Combate isométrico](docs/camera/10-iso-combate.png) | ![Morros e construções](docs/camera/11-iso-morros.png) | ![Água e esmaecimento](docs/camera/12-iso-agua-esmaecimento.png) |
+
+| Vista clássica | Câmera no celular |
+| --- | --- |
+| ![Vista clássica](docs/camera/14-classic.png) | ![Câmera no celular](docs/camera/13-iso-celular.png) |
+
 ## Controles
 
 | Ação | Tecla |
@@ -56,6 +66,27 @@ src/audio/       sons procedurais
 src/debug/       galeria e ferramentas de inspeção
 scripts/         simulações e verificações de balanceamento/mapa
 docs/            direção de arte, balanceamento e relatório de câmera
+```
+
+## Exemplos
+
+Uma habilidade é declarada em `src/sim/abilities.ts` e roda direto na simulação:
+
+```ts
+// Bola de Fogo (fogo, ataque básico)
+{
+  id: 'fireball', name: 'Bola de Fogo', element: 'fire', slot: 'basic',
+  chi: 0, cd: 0.2, charges: 4, recharge: 0.6, gain: 10,
+  desc: 'Projétil rápido. Chamusca o alvo e incendeia arbustos. Acertar gera chi.',
+  cast: (w, p, a) => w.spawnProjectile(p, 'fireball', 'fire', a, 15, 0.22, 7, 1.5, 10),
+}
+```
+
+Rodando uma bateria de balanceamento com 200 partidas:
+
+```bash
+npx tsx scripts/analise.ts 200
+npx tsx scripts/duelos.ts 400
 ```
 
 ## Documentação
